@@ -130,6 +130,11 @@ void Canvas::setGroups(std::vector<GroupLayer> groups) {
     refresh();
 }
 
+void Canvas::setSceneStyle(const SceneStyle& style) {
+    scene_.style = style;
+    refresh();
+}
+
 View Canvas::view() const {
     const double ratio = devicePixelRatioF();
     View v;

@@ -45,7 +45,8 @@ CS_MULTIARCH void blendSpan(uint32_t* to, int n, uint32_t color, uint32_t alpha)
     for (int i = 0; i < n; ++i) to[i] = mix(to[i], color, alpha);
 }
 
-void drawQuad(const TileQuad& q, const View& view, int tileSize, int y0, int y1, uint32_t* pixels) {
+/// `fade`: how much of 256 is white instead of the image.
+void drawQuad(const TileQuad& q, const View& view, int tileSize, int y0, int y1, uint32_t fade, uint32_t* pixels) {
     y0 = std::max(y0, q.y0), y1 = std::min(y1, q.y1);
     if (y0 >= y1 || !q.tile) return;
     const Tile& t = *q.tile;
@@ -58,6 +59,7 @@ void drawQuad(const TileQuad& q, const View& view, int tileSize, int y0, int y1,
         sampleRow(&t.pixels[size_t(r0) * t.width], &t.pixels[size_t(r1) * t.width], uint32_t((v - row) * 256),
                   std::llround(u0 * 65536), std::llround(perPixel * 65536), t.width - 1, pixels + size_t(y) * view.width + q.x0,
                   q.x1 - q.x0);
+        if (fade) blendSpan(pixels + size_t(y) * view.width + q.x0, q.x1 - q.x0, 0xffffffff, fade);
     }
 }
 
@@ -74,8 +76,11 @@ struct Shape {
 /// as part of a larger one, so no seams show between bands.
 class BandPainter {
 public:
-    BandPainter(const View& view, uint32_t* pixels, int y0, int y1)
-        : view_(view), pixels_(pixels), y0_(y0), y1_(y1), crossings_(size_t(y1 - y0)) {}
+    /// `lineAlpha`: of the outlines, of 256.
+    BandPainter(const View& view, uint32_t* pixels, int y0, int y1, uint32_t lineAlpha)
+        : view_(view), pixels_(pixels), y0_(y0), y1_(y1), lineAlpha_(lineAlpha), crossings_(size_t(y1 - y0)) {
+        if (lineAlpha_ < 256) stamps_.resize(size_t(y1 - y0) * view.width);
+    }
 
     void draw(const Shape& s) {
         const Rings& rings = s.detail ? s.detail->rings : s.set->rings;
@@ -86,6 +91,7 @@ public:
             forEdges(s, rings, r0, r1, true, [&](uint32_t v) { cross(xy + 2 * v); });
             fill(s.color, s.alpha);
         }
+        ++stamp_;
         forEdges(s, rings, r0, r1, false, [&](uint32_t v) { line(xy + 2 * v, s.color); });
     }
 
@@ -151,13 +157,27 @@ private:
         if (n > 4) clip(ay, dy, float(y0_), float(y1_)), clip(ax, dx, 0, w);
         for (int i = i0; i <= i1; ++i) {
             const int x = int(std::floor(ax + dx * float(i))), y = int(std::floor(ay + dy * float(i)));
-            if (y >= y0_ && y < y1_ && unsigned(x) < unsigned(view_.width)) pixels_[size_t(y) * view_.width + x] = color;
+            if (y >= y0_ && y < y1_ && unsigned(x) < unsigned(view_.width)) put(x, y, color);
+        }
+    }
+
+    /// One outline passes some pixels more than once, but a translucent one covers each once.
+    void put(int x, int y, uint32_t color) {
+        uint32_t& to = pixels_[size_t(y) * view_.width + x];
+        if (lineAlpha_ == 256) {
+            to = color;
+        } else if (uint32_t& stamp = stamps_[size_t(y - y0_) * view_.width + x]; stamp != stamp_) {
+            stamp = stamp_;
+            to = mix(to, color, lineAlpha_);
         }
     }
 
     const View& view_;
     uint32_t* pixels_;
     const int y0_, y1_;
+    const uint32_t lineAlpha_;
+    std::vector<uint32_t> stamps_;  // the last outline drawn over each pixel
+    uint32_t stamp_ = 0;
     std::vector<std::vector<float>> crossings_;
     int top_ = y1_, bottom_ = -1;
 };
@@ -168,10 +188,12 @@ DrawStats drawOnCpu(const TilePlan& plan, const Scene& scene, const View& view, 
     DrawStats stats;
     auto start = std::chrono::steady_clock::now();
     const int bands = (view.height + kBand - 1) / kBand;
+    const auto of256 = [](float opacity) { return uint32_t(std::lround(std::clamp(opacity, 0.f, 1.f) * 256)); };
+    const uint32_t fade = 256 - of256(scene.style.imageOpacity), alpha = of256(scene.style.annotationOpacity);
     parallelFor(bands, [&](int b) {
         const int y0 = b * kBand, y1 = std::min(view.height, y0 + kBand);
         std::fill(pixels + size_t(y0) * view.width, pixels + size_t(y1) * view.width, scene.style.background);
-        for (const auto& q : plan.quads) drawQuad(q, view, plan.tileSize, y0, y1, pixels);
+        for (const auto& q : plan.quads) drawQuad(q, view, plan.tileSize, y0, y1, fade, pixels);
     });
     stats.imageMs = msSince(start);
 
@@ -191,17 +213,27 @@ DrawStats drawOnCpu(const TilePlan& plan, const Scene& scene, const View& view, 
                 const int from = std::max(0, int(std::floor((b.y0 - view.y) * view.scale)) / kBand);
                 const int to = std::min(bands - 1, int(std::floor((b.y1 - view.y) * view.scale)) / kBand);
                 for (int k = from; k <= to; ++k) perBand[size_t(k)].push_back(uint32_t(shapes.size()));
-                shapes.push_back({&set, i, set.simplified(i, view.scale), g.color, uint32_t(std::lround(g.fillOpacity * 256))});
+                shapes.push_back({&set, i, set.simplified(i, view.scale), g.color, of256(scene.fillAlpha(g))});
             }
         }
     }
     parallelFor(bands, [&](int b) {
         if (perBand[size_t(b)].empty()) return;
-        BandPainter painter(view, pixels, b * kBand, std::min(view.height, (b + 1) * kBand));
+        BandPainter painter(view, pixels, b * kBand, std::min(view.height, (b + 1) * kBand), alpha);
         for (const uint32_t s : perBand[size_t(b)]) painter.draw(shapes[s]);
     });
     stats.shapes = long(shapes.size());
-    stats.marks = drawMarks(scene, view, pixels);
+    if (alpha == 256) {
+        stats.marks = drawMarks(scene, view, pixels);
+    } else {
+        std::vector<uint32_t> marks(size_t(view.width) * view.height);
+        stats.marks = drawMarks(scene, view, marks.data());
+        parallelFor(stats.marks ? bands : 0, [&](int b) {
+            const size_t end = size_t(std::min(view.height, (b + 1) * kBand)) * view.width;
+            for (size_t i = size_t(b) * kBand * view.width; i < end; ++i)
+                if (marks[i]) pixels[i] = mix(pixels[i], marks[i], alpha);
+        });
+    }
     stats.annotationMs = msSince(start);
     return stats;
 }

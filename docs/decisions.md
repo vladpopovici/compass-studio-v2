@@ -54,6 +54,16 @@ CPU to GPU at the whole slide, every group shown, one or two runs each, same lap
 
 What draws is chosen in File > Settings (automatic, GPU, CPU) and remembered.
 
+## D5. One slider for the image, one for the annotations
+
+Requested by the owner. The image fades to white, the annotations (outlines, fills and
+single-pixel marks) fade together, and polygons are filled or outlined only. A fill has
+30 % of the strength of its outline. Only the choice of filling is remembered. An
+outline that fades covers each pixel once, so it has an even colour.
+
+Panning 2.66M polygons with both at 50 %, same laptop: 13.6 ms between frames (p95), as
+at 100 %, on the CPU and the GPU. Drawing a frame takes 10 to 12 ms (p95).
+
 ## Measurements, 2026-12-27
 
 Laptop with integrated graphics (Ryzen 7 PRO 7840U, 8 cores, Radeon 780M), X11, canvas

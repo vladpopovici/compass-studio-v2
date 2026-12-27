@@ -47,7 +47,7 @@ target_compile_options(compass_studio_core PRIVATE -Wall -Wextra)
 
 add_library(compass_studio_ui STATIC
   src/ui/canvas.cpp src/ui/annotation_panel.cpp src/ui/image_dialog.cpp src/ui/settings.cpp src/ui/settings_dialog.cpp
-  src/ui/main_window.cpp)
+  src/ui/display_panel.cpp src/ui/theme.cpp src/ui/main_window.cpp)
 target_link_libraries(compass_studio_ui PUBLIC compass_studio_core Qt6::Widgets Qt6::OpenGLWidgets)
 target_compile_options(compass_studio_ui PRIVATE -Wall -Wextra)
 

@@ -232,9 +232,9 @@ void GpuRenderer::initialize() {
             uv = mix(part.xy, part.zw, c);
             gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
         })";
-    d.tiles = Impl::program(rectangle, "uniform sampler2D image; in vec2 uv; out vec4 color; void main() { color = vec4(texture(image, uv).rgb, 1.0); }");
+    d.tiles = Impl::program(rectangle, "uniform sampler2D image; uniform float opacity; in vec2 uv; out vec4 color; void main() { color = vec4(mix(vec3(1.0), texture(image, uv).rgb, opacity), 1.0); }");
     d.cover = Impl::program(rectangle, "uniform vec4 fill; in vec2 uv; out vec4 color; void main() { color = fill; }");
-    d.overlay = Impl::program(rectangle, "uniform sampler2D image; in vec2 uv; out vec4 color; void main() { color = texture(image, uv); if (color.a == 0.0) discard; }");
+    d.overlay = Impl::program(rectangle, "uniform sampler2D image; uniform float opacity; in vec2 uv; out vec4 color; void main() { color = texture(image, uv); if (color.a == 0.0) discard; color.a = opacity; }");
     d.shapes = Impl::program(R"(
         layout(location = 0) in vec2 at; uniform vec2 origin; uniform vec2 scale;
         void main() { vec2 p = (at - origin) * scale; gl_Position = vec4(p.x - 1.0, 1.0 - p.y, 0.0, 1.0); })",
@@ -263,6 +263,7 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
     gl->glBindVertexArray(d.empty);
     d.tiles->bind();
     d.tiles->setUniformValue("size", float(view.width), float(view.height));
+    d.tiles->setUniformValue("opacity", scene.style.imageOpacity);
     for (const auto& q : plan.quads) {
         if (!q.tile) continue;
         const GLuint id = d.texture(q.source, *q.tile, uploads);
@@ -323,14 +324,15 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
             if (t1 > t0) triangleCount.push_back(GLsizei(t1 - t0)), triangleAt.push_back(reinterpret_cast<const void*>(t0 * 4));
         }
         if (lineCount.empty()) continue;
-        const QVector4D color(channel(g.color, 16), channel(g.color, 8), channel(g.color, 0), 1);
+        const QVector4D color(channel(g.color, 16), channel(g.color, 8), channel(g.color, 0), scene.style.annotationOpacity);
+        const float fillAlpha = scene.fillAlpha(g);
         gl->glBindVertexArray(p.array);
-        if (g.fillOpacity > 0 && !triangleCount.empty()) {
-            d.shapes->setUniformValue("fill", QVector4D(color.toVector3D(), g.fillOpacity));
+        if (fillAlpha > 0 && !triangleCount.empty()) {
+            d.shapes->setUniformValue("fill", QVector4D(color.toVector3D(), fillAlpha));
             gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p.triangles);
             gl->glMultiDrawElements(GL_TRIANGLES, triangleCount.data(), GL_UNSIGNED_INT, triangleAt.data(), GLsizei(triangleCount.size()));
         }
-        if (g.fillOpacity > 0) {
+        if (fillAlpha > 0) {
             // Even-odd fill without triangles: every ring as a fan flips the stencil of
             // the pixels it covers; then the odd ones are painted, and cleared again.
             gl->glEnable(GL_STENCIL_TEST);
@@ -352,7 +354,7 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
                 d.cover->setUniformValue("size", float(view.width), float(view.height));
                 d.cover->setUniformValue("rect", float((b.x0 - view.x) * view.scale) - 1, float((b.y0 - view.y) * view.scale) - 1,
                                          float((b.x1 - view.x) * view.scale) + 1, float((b.y1 - view.y) * view.scale) + 1);
-                d.cover->setUniformValue("fill", QVector4D(color.toVector3D(), g.fillOpacity));
+                d.cover->setUniformValue("fill", QVector4D(color.toVector3D(), fillAlpha));
                 gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                 d.shapes->bind();
             }
@@ -373,7 +375,6 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
     d.markPixels.assign(size_t(view.width) * view.height, 0);
     const long marks = drawMarks(scene, view, d.markPixels.data());
     if (marks > 0) {
-        gl->glDisable(GL_BLEND);
         if (d.marksWidth != view.width || d.marksHeight != view.height) {
             gl->glDeleteTextures(1, &d.marks);
             d.marks = d.makeTexture(view.width, view.height, d.markPixels.data(), GL_NEAREST);
@@ -386,6 +387,7 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
         d.overlay->bind();
         d.overlay->setUniformValue("size", float(view.width), float(view.height));
         d.overlay->setUniformValue("rect", 0.f, 0.f, float(view.width), float(view.height));
+        d.overlay->setUniformValue("opacity", scene.style.annotationOpacity);
         d.overlay->setUniformValue("part", 0.f, 0.f, 1.f, 1.f);
         gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }

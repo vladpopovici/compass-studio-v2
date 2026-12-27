@@ -98,6 +98,44 @@ void fillsHolesAndEdges() {
     }
 }
 
+void opacityFadesImageAndAnnotations() {
+    cs::PolygonBatch b;
+    add(b, 1, {square(10, 10, 40)});
+    // a circle whose edges are shorter than a pixel, so that many end in the same one
+    std::vector<float> ring;
+    for (int i = 0; i <= 200; ++i)
+        ring.insert(ring.end(), {float(100 + 20 * std::cos(i % 200 * M_PI / 100)), float(30 + 20 * std::sin(i % 200 * M_PI / 100))});
+    add(b, 2, {ring});
+    for (int i = 0; i < 3; ++i) add(b, 3 + i, {square(140, 30, 2)});  // a mark
+    cs::Tile tile;
+    tile.width = tile.height = 1, tile.pixels = {0xff204060};
+    cs::TilePlan plan;
+    plan.tileSize = 512;
+    cs::TileQuad quad{};
+    quad.x1 = 160, quad.y1 = 64, quad.tile = std::make_shared<const cs::Tile>(tile);
+    plan.quads.push_back(quad);
+    cs::Scene scene;
+    scene.style.annotationOpacity = 0.5f, scene.style.fill = false;
+    scene.groups = {{make(b), 0xffff0000}};
+    const cs::View view{0, 0, 1, 160, 64};
+    std::vector<uint32_t> px(160 * 64);
+    const auto count = [&](uint32_t c) { return std::count(px.begin(), px.end(), c); };
+    cs::drawOnCpu(plan, scene, view, px.data());
+    // outlines and the mark have one colour, half way; nothing is filled
+    CHECK(px[30 * 160 + 10] == 0xff8f2030 && px[31 * 160 + 141] == 0xff8f2030);
+    CHECK(px[30 * 160 + 30] == 0xff204060);
+    CHECK(count(0xff8f2030) + count(0xff204060) == 160 * 64);
+    scene.style.fill = true;
+    cs::drawOnCpu(plan, scene, view, px.data());
+    CHECK(px[30 * 160 + 30] != 0xff204060);
+    scene.style.annotationOpacity = 0, scene.style.imageOpacity = 0;
+    cs::drawOnCpu(plan, scene, view, px.data());
+    CHECK(count(0xffffffff) == 160 * 64);
+    scene.style.imageOpacity = 0.5f;
+    cs::drawOnCpu(plan, scene, view, px.data());
+    CHECK(count(0xff8f9faf) == 160 * 64);
+}
+
 void mostFrequentGroupWins() {
     // at 1/64 all of these fall into one pixel
     cs::PolygonBatch one, two, three;
@@ -197,6 +235,7 @@ void storeIsReadWithoutChangingIt() {
 int main() {
     polygonsAreSortedIntoChunks();
     fillsHolesAndEdges();
+    opacityFadesImageAndAnnotations();
     mostFrequentGroupWins();
     simplifiedOutlinesStayClose();
     storeIsReadWithoutChangingIt();

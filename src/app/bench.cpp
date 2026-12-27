@@ -138,6 +138,18 @@ int runBench(MainWindow& window, const QString& shots) {
     print(bench.pan("pan-1.5", x, y, -1.5, 1500, 3, 2250));
     print(bench.pan("pan0", x, y, 0, 1500, 3, 2250));
     print(bench.pan("fling0", x, y, 0, 6000, 2, 12000));
+    SceneStyle faint;
+    faint.imageOpacity = faint.annotationOpacity = 0.5f;
+    canvas->setSceneStyle(faint);
+    canvas->setView(x, y, -1.5);
+    print(bench.settle("faint"));
+    print(bench.pan("faint-pan-2.5", x, y, -2.5, 1500, 2, 2250));
+    print(bench.pan("faint-pan-1.5", x, y, -1.5, 1500, 2, 2250));
+    faint.fill = false;
+    canvas->setSceneStyle(faint);
+    canvas->setView(x, y, -1.5);
+    print(bench.settle("faint-outlines"));
+    canvas->setSceneStyle(window.display()->sceneStyle());
     for (const auto drawing : {Settings::Drawing::Cpu, Settings::Drawing::Gpu}) {
         // the time without a chance to handle input is what the user feels as a hang
         QElapsedTimer total, gap;

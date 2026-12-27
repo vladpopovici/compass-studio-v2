@@ -7,6 +7,7 @@
 
 #include "ui/annotation_panel.h"
 #include "ui/canvas.h"
+#include "ui/display_panel.h"
 #include "ui/settings.h"
 
 class QDockWidget;
@@ -32,6 +33,7 @@ public:
 
     Canvas* canvas() const { return canvas_; }
     AnnotationPanel* panel() const { return panel_; }
+    DisplayPanel* display() const { return display_; }
 
 private:
     void buildMenus();
@@ -46,7 +48,8 @@ private:
     Settings settings_;
     Canvas* canvas_;
     AnnotationPanel* panel_;
-    QDockWidget* dock_;
+    DisplayPanel* display_;
+    QDockWidget *dock_, *displayDock_;
     QLabel *cursorLabel_, *zoomLabel_, *rendererLabel_, *busyLabel_;
     QProgressBar* busyBar_;
     bool switching_ = false, cursorShown_ = false;

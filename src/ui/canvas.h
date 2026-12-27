@@ -27,6 +27,7 @@ public:
     void setImage(std::shared_ptr<const ZarrPyramid> image);
     const ZarrPyramid* image() const { return tiles_ ? &tiles_->image() : nullptr; }
     void setGroups(std::vector<GroupLayer> groups);
+    void setSceneStyle(const SceneStyle& style);
 
     /// Centre of the view in level-0 px and zoom (log2 of screen px per level-0 px).
     void setView(double centreX, double centreY, double zoom);

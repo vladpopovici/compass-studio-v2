@@ -28,7 +28,8 @@ Canvas::Renderer rendererFor(const Settings& settings, const std::string& device
 
 MainWindow::MainWindow(const Settings& settings, const std::string& device)
     : device_(device), settings_(settings), canvas_(new Canvas(rendererFor(settings, device), this)), panel_(new AnnotationPanel(this)),
-      dock_(new QDockWidget(tr("Annotations"), this)), cursorLabel_(new QLabel), zoomLabel_(new QLabel), rendererLabel_(new QLabel),
+      display_(new DisplayPanel), dock_(new QDockWidget(tr("Annotations"), this)), displayDock_(new QDockWidget(tr("Display"), this)),
+      cursorLabel_(new QLabel), zoomLabel_(new QLabel), rendererLabel_(new QLabel),
       busyLabel_(new QLabel), busyBar_(new QProgressBar) {
     setWindowTitle("Compass Studio");
     resize(1500, 950);
@@ -37,7 +38,13 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     dock_->setObjectName("annotations");
     dock_->setWidget(panel_);
     addDockWidget(Qt::LeftDockWidgetArea, dock_);
+    displayDock_->setObjectName("display");
+    displayDock_->setWidget(display_);
+    addDockWidget(Qt::LeftDockWidgetArea, displayDock_);
     resizeDocks({dock_}, {320}, Qt::Horizontal);
+    connect(display_, &DisplayPanel::changed, canvas_, &Canvas::setSceneStyle);
+    display_->fillAction()->setChecked(QSettings().value("fillPolygons", true).toBool());
+    connect(display_->fillAction(), &QAction::toggled, this, [](bool on) { QSettings().setValue("fillPolygons", on); });
 
     busyBar_->setRange(0, 0);  // no known end
     busyBar_->setTextVisible(false);
@@ -100,7 +107,11 @@ void MainWindow::buildMenus() {
     auto* panel = dock_->toggleViewAction();
     panel->setText(tr("Annotations &panel"));
     panel->setShortcut(QKeySequence("["));
+    viewMenu->addAction(display_->fillAction());
+    viewMenu->addSeparator();
     viewMenu->addAction(panel);
+    displayDock_->toggleViewAction()->setText(tr("&Display panel"));
+    viewMenu->addAction(displayDock_->toggleViewAction());
 
     auto* annotations = menuBar()->addMenu(tr("&Annotations"));
     annotations->addAction(tr("&Show all"), this, [this] { panel_->showAll(true); });

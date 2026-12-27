@@ -1,6 +1,5 @@
 #include <QApplication>
 #include <QCommandLineParser>
-#include <QStyleFactory>
 #include <cstdio>
 #include <exception>
 
@@ -8,29 +7,14 @@
 #include "core/parallel.h"
 #include "render/gpu_renderer.h"
 #include "ui/main_window.h"
-
-namespace {
-
-void applyTheme(QApplication& app) {
-    app.setStyle(QStyleFactory::create("Fusion"));
-    QPalette p;
-    p.setColor(QPalette::Window, 0xff24272c), p.setColor(QPalette::Base, 0xff1f2226), p.setColor(QPalette::AlternateBase, 0xff24272c);
-    p.setColor(QPalette::Button, 0xff2d3137);
-    for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText}) p.setColor(role, 0xffdfe3e8);
-    p.setColor(QPalette::PlaceholderText, 0xff8b939e), p.setColor(QPalette::ToolTipBase, 0xff2d3137);
-    p.setColor(QPalette::Highlight, 0xff3d7eae), p.setColor(QPalette::HighlightedText, 0xffffffff), p.setColor(QPalette::Accent, 0xff4f9bd0);
-    for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText}) p.setColor(QPalette::Disabled, role, 0xff6b727c);
-    app.setPalette(p);
-}
-
-}  // namespace
+#include "ui/theme.h"
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setOrganizationName("compass-studio");
     QApplication::setApplicationName("compass-studio-v2");
     QApplication::setApplicationVersion("2.0.0-test");
-    applyTheme(app);
+    cs::applyTheme(app);
 
     QCommandLineParser args;
     args.addHelpOption();
