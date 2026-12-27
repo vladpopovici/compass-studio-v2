@@ -1,0 +1,417 @@
+#include "ui/annotation_actions.h"
+
+#include <QAction>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSettings>
+
+#include "annot/geojson.h"
+#include "ui/icons.h"
+
+namespace cs {
+namespace {
+
+std::filesystem::path toPath(const QString& s) { return std::filesystem::path(s.toStdString()); }
+QString toText(const std::filesystem::path& p) { return QString::fromStdString(p.string()); }
+
+QStringList namesIn(const QString& text) {
+    QStringList out;
+    for (const auto& g : text.split(','))
+        if (const QString t = g.trimmed(); !t.isEmpty() && !out.contains(t)) out << t;
+    return out;
+}
+
+QLabel* note(const QString& text) {
+    auto* l = new QLabel(text);
+    l->setWordWrap(true);
+    l->setForegroundRole(QPalette::PlaceholderText);
+    return l;
+}
+
+/// Name and folder of a database file.
+struct FileForm {
+    QLineEdit *name = new QLineEdit, *folder = new QLineEdit;
+    QLabel* hint = note({});
+    QString slide;
+
+    FileForm(QDialog* d, QFormLayout* form, const AnnotationActions::Slide& s) : slide(s.name) {
+        name->setObjectName("name"), folder->setObjectName("folder"), hint->setObjectName("hint");
+        folder->setText(toText(s.folder()));
+        folder->setMinimumWidth(340);
+        auto* browse = new QPushButton(QObject::tr("Browse…"));
+        auto* row = new QHBoxLayout;
+        row->addWidget(folder), row->addWidget(browse);
+        form->addRow(QObject::tr("&Name"), name);
+        form->addRow(QObject::tr("&Folder"), row);
+        form->addRow(QString(), hint);
+        QObject::connect(browse, &QPushButton::clicked, d, [=, this] {
+            const QString f = QFileDialog::getExistingDirectory(d, QObject::tr("Folder for the database"), folder->text());
+            if (!f.isEmpty()) folder->setText(f);
+        });
+    }
+    /// The file, or nothing while it cannot be made; says why.
+    std::optional<std::filesystem::path> file() const {
+        std::filesystem::path path;
+        const QString why = AnnotationActions::refusal(name->text(), folder->text(), slide, &path);
+        hint->setText(!why.isEmpty() ? why : name->text().trimmed().isEmpty() ? QString() : QObject::tr("File: %1").arg(toText(path.filename())));
+        return why.isEmpty() && !name->text().trimmed().isEmpty() ? std::optional(path) : std::nullopt;
+    }
+};
+
+}  // namespace
+
+AnnotationActions::AnnotationActions(AnnotationPanel* panel, Editor* editor, std::function<Slide()> slide,
+                                     std::function<bool(const std::filesystem::path&)> open, QWidget* window)
+    : QObject(window), panel_(panel), editor_(editor), slide_(std::move(slide)), open_(std::move(open)), window_(window) {
+    const auto make = [this](const QString& text, const char* key, auto&& f) {
+        auto* a = new QAction(text, this);
+        if (key[0]) a->setShortcut(QKeySequence(key));
+        connect(a, &QAction::triggered, this, f);
+        return a;
+    };
+    new_ = make(tr("&New database…"), "Ctrl+N", [this] { newDatabase(); });
+    save_ = make(tr("&Save database"), "Ctrl+S", [this] { editor_->saveStore(current()); });
+    revert_ = make(tr("&Revert to saved…"), "", [this] { revert(current()); });
+    saveAs_ = make(tr("Save &as new database…"), "Ctrl+Shift+S", [this] { saveAs(current()); });
+    close_ = make(tr("&Close database"), "Ctrl+W", [this] { editor_->close(current()); });
+    layer_ = make(tr("New &layer…"), "", [this] { newLayer(current()); });
+    group_ = make(tr("New &group…"), "", [this] {
+        if (const auto l = panel_->layerOfGroup(editor_->target())) newGroup(l->key);
+    });
+    import_ = make(tr("&Import GeoJSON…"), "", [this] { importGeoJson(current()); });
+    export_ = make(tr("&Export as GeoJSON…"), "", [this] { exportGeoJson(current(), -1); });
+    move_ = make(tr("Copy or &move selected to…"), "Ctrl+M", [this] { moveSelected(); });
+    connect(editor_, &Editor::changed, this, &AnnotationActions::refresh);
+    connect(editor_, &Editor::selectionChanged, this, &AnnotationActions::refresh);
+    connect(panel_, &QTreeWidget::currentItemChanged, this, &AnnotationActions::refresh);
+    refresh();
+}
+
+int AnnotationActions::current() const {
+    if (const int s = panel_->currentStore(); s >= 0) return s;
+    if (const auto l = panel_->layerOfGroup(editor_->target())) return l->source;
+    const auto stores = panel_->stores();
+    return stores.empty() ? -1 : stores[0].source;
+}
+
+QString AnnotationActions::nameOf(int source) const {
+    for (const auto& s : panel_->stores())
+        if (s.source == source) return s.name;
+    return {};
+}
+
+void AnnotationActions::refresh() {
+    const int source = current();
+    const bool any = source >= 0, edits = any && editor_->unsavedInStore(source) > 0;
+    // with several open, say which one
+    const QString of = panel_->topLevelItemCount() > 1 ? QString(" “%1”").arg(nameOf(source).replace('&', "&&")) : QString();
+    new_->setEnabled(!slide_().name.isEmpty());
+    save_->setEnabled(edits), revert_->setEnabled(edits);
+    save_->setText(tr("&Save database%1").arg(of)), revert_->setText(tr("&Revert%1 to saved…").arg(of));
+    saveAs_->setText(tr("Save%1 &as new database…").arg(of)), close_->setText(tr("&Close database%1").arg(of));
+    export_->setText(tr("&Export%1 as GeoJSON…").arg(of));
+    for (auto* a : {saveAs_, close_, layer_, import_, export_}) a->setEnabled(any);
+    group_->setEnabled(panel_->layerOfGroup(editor_->target()).has_value());
+    move_->setEnabled(!editor_->selection().empty());
+}
+
+void AnnotationActions::fill(QMenu* menu) const {
+    menu->addActions({new_, save_, revert_, saveAs_, close_});
+    menu->addSeparator();
+    menu->addActions({layer_, group_, move_});
+    menu->addSeparator();
+    menu->addActions({import_, export_});
+}
+
+void AnnotationActions::contextMenu(const QPoint& at) {
+    const int source = panel_->storeAt(at), group = panel_->groupAt(at);
+    if (source < 0) return;
+    QMenu menu(window_);
+    if (const auto layer = panel_->layerAt(at)) {
+        const int key = layer->key, n = editor_->unsaved(key);
+        if (group >= 0) {
+            menu.addAction(tr("Draw new objects in this group"), this, [=, this] { editor_->setTarget(group); });
+            menu.addAction(tr("Rename group…"), this, [=, this] {
+                for (const auto& g : layer->groups)
+                    if (g.key == group)
+                        if (const auto name = askName(tr("Rename group"), tr("Name"), g.name)) editor_->renameGroup(group, *name);
+            });
+            menu.addAction(tr("Delete group…"), this, [=, this] { removeGroup(group); })->setEnabled(layer->editable);
+            menu.addSeparator();
+        }
+        menu.addAction(tr("Save edits"), this, [=, this] { editor_->saveLayer(key); })->setEnabled(n > 0);
+        menu.addAction(tr("Discard edits…"), this, [=, this] {
+            if (confirm(tr("Discard edits"), tr("Revert “%1” to its last save point?").arg(layer->name), tr("%n edit(s), by anyone. Redo brings them back.", nullptr, n), tr("Discard")))
+                editor_->discardLayer(key);
+        })->setEnabled(n > 0);
+        menu.addSeparator();
+        menu.addAction(tr("New group…"), this, [=, this] { newGroup(key); });
+        menu.addAction(tr("Rename layer…"), this, [=, this] {
+            if (const auto name = askName(tr("Rename layer"), tr("Name"), layer->name)) editor_->renameLayer(key, *name);
+        });
+        menu.addAction(layer->copy ? tr("Delete the editable copy…") : tr("Delete layer…"), this, [=, this] { removeLayer(key); })->setEnabled(layer->editable);
+        menu.addAction(tr("Export layer as GeoJSON…"), this, [=, this] { exportGeoJson(source, key); });
+    } else {
+        const bool edits = editor_->unsavedInStore(source) > 0;
+        menu.addAction(tr("Save database"), this, [=, this] { editor_->saveStore(source); })->setEnabled(edits);
+        menu.addAction(tr("Revert to saved…"), this, [=, this] { revert(source); })->setEnabled(edits);
+        menu.addAction(tr("Save as new database…"), this, [=, this] { saveAs(source); });
+        menu.addSeparator();
+        menu.addAction(tr("New layer…"), this, [=, this] { newLayer(source); });
+        menu.addAction(tr("Import GeoJSON…"), this, [=, this] { importGeoJson(source); });
+        menu.addAction(tr("Export as GeoJSON…"), this, [=, this] { exportGeoJson(source, -1); });
+        menu.addSeparator();
+        menu.addAction(tr("Close database"), this, [=, this] { editor_->close(source); });
+    }
+    menu.exec(panel_->viewport()->mapToGlobal(at));
+}
+
+std::optional<QString> AnnotationActions::askName(const QString& title, const QString& label, const QString& now) {
+    bool ok = false;
+    const QString name = QInputDialog::getText(window_, title, label, QLineEdit::Normal, now, &ok).trimmed();
+    return ok && !name.isEmpty() && name != now ? std::optional(name) : std::nullopt;
+}
+
+bool AnnotationActions::confirm(const QString& title, const QString& question, const QString& more, const QString& yes) {
+    QMessageBox ask(QMessageBox::Question, title, question, QMessageBox::Cancel, window_);
+    ask.setInformativeText(more);
+    auto* button = ask.addButton(yes, QMessageBox::DestructiveRole);
+    ask.exec();
+    return ask.clickedButton() == button;
+}
+
+// -- databases
+
+QString AnnotationActions::refusal(const QString& name, const QString& folder, const QString& slide, std::filesystem::path* path) {
+    const QString n = name.trimmed();
+    if (n.contains('/') || n.contains('\\') || n.startsWith('.')) return tr("The name cannot contain slashes or begin with a dot.");
+    if (!QFileInfo(folder).isDir()) return tr("This folder does not exist.");
+    if (!QFileInfo(folder).isWritable()) return tr("Nothing can be written in this folder.");
+    *path = toPath(QDir(folder).filePath(slide + "." + n + ".ann.sqlite"));
+    // never replaced: it could be one of COMPASS
+    if (!n.isEmpty() && std::filesystem::exists(*path)) return tr("%1 exists already. Choose another name.").arg(toText(path->filename()));
+    return {};
+}
+
+void AnnotationActions::newDatabase() {
+    const Slide slide = slide_();
+    if (slide.name.isEmpty()) return;
+    QDialog d(window_);
+    d.setObjectName("newDatabase");
+    d.setWindowTitle(tr("New database"));
+    auto* form = new QFormLayout(&d);
+    const FileForm file(&d, form, slide);
+    auto *layer = new QLineEdit(tr("annotations")), *groups = new QLineEdit;
+    layer->setObjectName("layer"), groups->setObjectName("groups");
+    groups->setPlaceholderText(tr("tumour, stroma, necrosis"));
+    form->addRow(tr("First &layer"), layer);
+    form->addRow(tr("Its &groups"), groups);
+    form->addRow(note(tr("Group names separated by commas. More layers and groups can be added later. Every edit is stored in this file at once.")));
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* create = buttons->addButton(tr("Create"), QDialogButtonBox::AcceptRole);
+    form->addRow(buttons);
+    const auto check = [&, layer, groups, create] { create->setEnabled(file.file().has_value() && !layer->text().trimmed().isEmpty() && !namesIn(groups->text()).isEmpty()); };
+    for (auto* e : {file.name, file.folder, layer, groups}) connect(e, &QLineEdit::textChanged, &d, check);
+    check();
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    if (d.exec() != QDialog::Accepted) return;
+    const auto path = file.file();
+    if (!path) return;
+    try {
+        Sidecar::create(*path, file.name->text().trimmed().toStdString(), slide.info);
+    } catch (const std::exception& e) {
+        emit message(tr("The database was not created: %1.").arg(QString::fromUtf8(e.what())), true);
+        return;
+    }
+    QSettings().setValue("databaseFolder", file.folder->text());
+    if (!open_(*path)) return;
+    const int source = panel_->stores().back().source;  // numbers only grow
+    editor_->createLayer(source, layer->text().trimmed(), namesIn(groups->text()));
+}
+
+void AnnotationActions::saveAs(int source) {
+    Slide slide = slide_();
+    if (source < 0 || slide.name.isEmpty()) return;
+    QDialog d(window_);
+    d.setObjectName("saveAs");
+    d.setWindowTitle(tr("Save “%1” as new database").arg(nameOf(source)));
+    auto* form = new QFormLayout(&d);
+    const FileForm file(&d, form, slide);
+    form->addRow(note(tr("The new file has all layers with their edits, and is edited directly. The present one stays as it is.")));
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* save = buttons->addButton(tr("Save"), QDialogButtonBox::AcceptRole);
+    form->addRow(buttons);
+    const auto check = [&, save] { save->setEnabled(file.file().has_value()); };
+    for (auto* e : {file.name, file.folder}) connect(e, &QLineEdit::textChanged, &d, check);
+    check();
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    if (d.exec() != QDialog::Accepted) return;
+    const auto path = file.file();
+    if (!path || !editor_->saveAs(source, *path, file.name->text().trimmed())) return;
+    QSettings().setValue("databaseFolder", file.folder->text());
+    open_(*path);
+}
+
+void AnnotationActions::revert(int source) {
+    if (confirm(tr("Revert to saved"), tr("Revert “%1” to its last save point?").arg(nameOf(source)),
+                tr("%n edit(s), by anyone. Redo brings them back.", nullptr, editor_->unsavedInStore(source)), tr("Revert")))
+        editor_->discardStore(source);
+}
+
+// -- layers and groups
+
+void AnnotationActions::newLayer(int source) {
+    if (source < 0) return;
+    QDialog d(window_);
+    d.setObjectName("newLayer");
+    d.setWindowTitle(tr("New layer in “%1”").arg(nameOf(source)));
+    auto* form = new QFormLayout(&d);
+    auto *name = new QLineEdit, *groups = new QLineEdit;
+    name->setObjectName("name"), groups->setObjectName("groups");
+    groups->setPlaceholderText(tr("tumour, stroma, necrosis"));
+    groups->setMinimumWidth(300);
+    form->addRow(tr("&Name"), name);
+    form->addRow(tr("&Groups"), groups);
+    form->addRow(note(editor_->isOwn(source) ? tr("Group names separated by commas.")
+                                             : tr("Group names separated by commas. The layer is stored in the curation file beside the annotation file, which is not changed.")));
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* create = buttons->addButton(tr("Create"), QDialogButtonBox::AcceptRole);
+    form->addRow(buttons);
+    const auto check = [=] { create->setEnabled(!name->text().trimmed().isEmpty() && !namesIn(groups->text()).isEmpty()); };
+    check();
+    connect(name, &QLineEdit::textChanged, &d, check);
+    connect(groups, &QLineEdit::textChanged, &d, check);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &d, [&] {
+        if (editor_->createLayer(source, name->text().trimmed(), namesIn(groups->text()))) d.accept();
+    });
+    d.exec();
+}
+
+void AnnotationActions::newGroup(int layer) {
+    const auto l = panel_->layer(layer);
+    if (!l) return;
+    if (const auto name = askName(tr("New group"), tr("Name of the new group in “%1”").arg(l->name), {})) editor_->createGroup(layer, *name);
+}
+
+void AnnotationActions::removeLayer(int key) {
+    const auto l = panel_->layer(key);
+    if (!l) return;
+    const QString more = l->copy ? tr("The edits in it are lost and the layer shows as COMPASS made it.") : tr("%1 object(s) are deleted with it.").arg(QLocale().toString(qlonglong(l->objects)));
+    if (confirm(l->copy ? tr("Delete the editable copy") : tr("Delete layer"), tr("Delete “%1”?").arg(l->name),
+                more + " " + tr("This cannot be undone. Earlier edits of this database can no longer be undone either."), tr("Delete")))
+        editor_->removeLayer(key);
+}
+
+void AnnotationActions::removeGroup(int key) {
+    const auto l = panel_->layerOfGroup(key);
+    if (!l) return;
+    for (const auto& g : l->groups)
+        if (g.key == key && confirm(tr("Delete group"), tr("Delete the group “%1” of “%2” with its objects?").arg(g.name, l->name),
+                                    tr("This cannot be undone. Earlier edits of this database can no longer be undone either, and the layer can only be reverted to its state after this."), tr("Delete")))
+            editor_->removeGroup(key);
+}
+
+void AnnotationActions::moveSelected() {
+    std::vector<ObjectRef> objects;
+    for (const auto& s : editor_->selection()) objects.push_back(s.ref);
+    if (objects.empty()) return;
+    QDialog d(window_);
+    d.setObjectName("moveSelected");
+    d.setWindowTitle(tr("Copy or move %n object(s)", nullptr, int(objects.size())));
+    auto* form = new QFormLayout(&d);
+    auto *layer = new QComboBox, *group = new QComboBox;
+    layer->setObjectName("toLayer"), group->setObjectName("toGroup");
+    layer->setMinimumWidth(300);
+    for (const auto& l : panel_->layers())
+        if (!l.groups.empty()) layer->addItem(tr("%1 (database) / %2").arg(l.storeName, l.name), l.key);
+    const auto list = [=, this] {
+        group->clear();
+        if (const auto l = panel_->layer(layer->currentData().toInt()))
+            for (const auto& g : l->groups) group->addItem(swatch(g.color), g.name, g.key);
+    };
+    connect(layer, &QComboBox::currentIndexChanged, &d, list);
+    if (const auto l = panel_->layerOfGroup(editor_->target())) layer->setCurrentIndex(layer->findData(l->key));
+    list();
+    form->addRow(tr("To &layer"), layer);
+    form->addRow(tr("&Group"), group);
+    form->addRow(note(tr("Names and attributes go with the objects.")));
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto *copy = buttons->addButton(tr("Copy"), QDialogButtonBox::ActionRole), *move = buttons->addButton(tr("Move"), QDialogButtonBox::ActionRole);
+    copy->setObjectName("copy"), move->setObjectName("move");
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    int chosen = -1;
+    bool moving = false;
+    const auto take = [&](bool m) { chosen = group->currentData().toInt(), moving = m, d.accept(); };
+    connect(copy, &QPushButton::clicked, &d, [&] { take(false); });
+    connect(move, &QPushButton::clicked, &d, [&] { take(true); });
+    if (d.exec() == QDialog::Accepted) editor_->transfer(objects, chosen, moving);
+}
+
+// -- GeoJSON
+
+void AnnotationActions::importGeoJson(int source) {
+    if (source < 0) return;
+    const QString from = QFileDialog::getOpenFileName(window_, tr("Import GeoJSON into “%1”").arg(nameOf(source)), QSettings().value("geojsonFolder").toString(),
+                                                      tr("GeoJSON (*.geojson *.json)"));
+    if (from.isEmpty()) return;
+    QSettings().setValue("geojsonFolder", QFileInfo(from).absolutePath());
+    try {
+        GeoJsonImport read;
+        if (!editor_->inBackground(tr("Import GeoJSON"), tr("Reading %1…").arg(QFileInfo(from).fileName()), [&](const auto* cancel) { read = readGeoJson(toPath(from), cancel); })) return;
+        const QString why = QString::fromStdString(read.why);
+        if (read.objects.empty()) return emit message(tr("Nothing was imported: %1.").arg(why.isEmpty() ? tr("the file has no objects") : why), true);
+        // a name that is free
+        const QString base = QFileInfo(from).completeBaseName();
+        QString name = base;
+        const auto taken = [&] {
+            const auto all = panel_->layers();
+            return std::any_of(all.begin(), all.end(), [&](const auto& l) { return l.source == source && l.name == name; });
+        };
+        for (int i = 2; taken(); ++i) name = QString("%1 %2").arg(base).arg(i);
+        if (!editor_->importLayer(source, name, read.groups, read.objects)) return;
+        if (read.refused) emit message(tr("Imported %1 objects into “%2”. %3 were left out; the first because %4.").arg(read.objects.size()).arg(name).arg(read.refused).arg(why), true);
+        else emit message(tr("Imported %1 objects into “%2”").arg(read.objects.size()).arg(name), false);
+    } catch (const std::exception& e) {
+        emit message(tr("Not imported: %1.").arg(QString::fromUtf8(e.what())), true);
+    }
+}
+
+void AnnotationActions::exportGeoJson(int source, int layer) {
+    if (source < 0) return;
+    std::vector<GeoJsonExport> what;
+    QString name = nameOf(source);
+    for (const auto& l : panel_->layers()) {
+        if (l.source != source || (layer >= 0 && l.key != layer)) continue;
+        if (layer >= 0) name += "." + l.name;
+        GeoJsonExport e{editor_->storeOf(l.key)->path(), {}, {}};
+        for (const auto& g : l.groups) e.groups.push_back(g.id), e.colors[g.id] = g.color.rgb();
+        what.push_back(std::move(e));
+    }
+    QString folder = QSettings().value("geojsonFolder").toString();
+    if (!QFileInfo(folder).isDir()) folder = toText(slide_().folder());
+    QString to = QFileDialog::getSaveFileName(window_, tr("Export as GeoJSON"), QDir(folder).filePath(slide_().name + "." + name.replace('/', '-') + ".geojson"), tr("GeoJSON (*.geojson)"));
+    if (to.isEmpty()) return;
+    QSettings().setValue("geojsonFolder", QFileInfo(to).absolutePath());
+    try {
+        int64_t n = 0;
+        if (editor_->inBackground(tr("Export as GeoJSON"), tr("Writing %1…").arg(QFileInfo(to).fileName()), [&](const auto* cancel) { n = writeGeoJson(toPath(to), what, cancel); }))
+            emit message(tr("Wrote %1 objects to %2").arg(QLocale().toString(qlonglong(n)), QFileInfo(to).fileName()), false);
+    } catch (const std::exception& e) {
+        emit message(tr("Not exported: %1.").arg(QString::fromUtf8(e.what())), true);
+    }
+}
+
+}  // namespace cs

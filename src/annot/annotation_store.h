@@ -49,9 +49,9 @@ public:
     /// 2.7 million objects), so call it from a background thread.
     std::vector<std::pair<int64_t, int64_t>> countObjects() const;
 
-    /// The polygons of a group, read on several threads. Other object types are
-    /// left out in this version. Call it from a background thread.
-    PolygonSetPtr loadPolygons(int64_t group) const;
+    /// The polygons, lines and points of a group, read on several threads. Point sets
+    /// and circles are left out. Call it from a background thread.
+    GroupObjects load(int64_t group) const;
 
     std::optional<ObjectInfo> object(int64_t id) const;
     /// Names of all attributes, sorted.

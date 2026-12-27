@@ -462,9 +462,9 @@ private slots:
         QTRY_COMPARE(e.w.editor()->unsaved(layer), 1);
         e.w.editor()->discardLayer(layer);
         QTRY_COMPARE(count(), 6);
-        QVERIFY(e.w.editor()->createLayer(e.w.panel()->stores()[0].first, "mine", {"x", "y"}));
+        QVERIFY(e.w.editor()->createLayer(e.w.panel()->stores()[0].source, "mine", {"x", "y"}));
         QCOMPARE(e.w.panel()->layers().size(), 2);
-        QVERIFY(!e.w.editor()->createLayer(e.w.panel()->stores()[0].first, "mine", {"x"}));
+        QVERIFY(!e.w.editor()->createLayer(e.w.panel()->stores()[0].source, "mine", {"x"}));
     }
 
     void propertiesAreEdited() {
@@ -511,6 +511,171 @@ private slots:
         QCOMPARE(field("newName")->text(), "perv");
         QTest::keyClick(field("newName"), Qt::Key_Backspace);
         QVERIFY(e.w.tools()->tool() == cs::Tools::Tool::Select && e.selected().size() == 2);
+    }
+
+    /// Fills in and closes the dialog called `name` once it is open.
+    static void onDialog(const QString& name, std::function<void(QDialog*)> f) {
+        QTimer::singleShot(10, qApp, [=] {
+            auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!d || (!name.isEmpty() && d->objectName() != name)) return onDialog(name, f);
+            f(d);
+        });
+    }
+    static QPushButton* button(QWidget* d, const QString& text) {
+        for (auto* b : d->findChildren<QPushButton*>())
+            if (b->text().remove('&') == text) return b;
+        qFatal("no button %s", qPrintable(text));
+    }
+
+    void ownDatabasesAreEditedDirectly() {
+        Editing e;
+        auto *panel = e.w.panel();
+        auto* editor = e.w.editor();
+        const QString folder = QFileInfo(e.store).path();
+        QStringList hints;
+        onDialog("newDatabase", [&](QDialog* d) {
+            QCOMPARE(d->findChild<QLineEdit*>("folder")->text(), folder);  // beside the others of this image
+            auto* create = button(d, "Create");
+            d->findChild<QLineEdit*>("groups")->setText("tumour, stroma,, tumour");
+            for (const char* name : {"", "a/b", "cells", "mine"}) {
+                d->findChild<QLineEdit*>("name")->setText(name);
+                hints << d->findChild<QLabel*>("hint")->text() + (create->isEnabled() ? "+" : "");
+            }
+            create->click();
+        });
+        action(e.w, "New database…")->trigger();
+        QCOMPARE(hints.size(), 4);
+        QVERIFY(hints[0].isEmpty() && !hints[1].endsWith('+') && !hints[2].endsWith('+') && hints[3] == "File: s.mine.ann.sqlite+");
+        const QString path = folder + "/s.mine.ann.sqlite";
+        QVERIFY(QFile::exists(path));
+        QCOMPARE(panel->topLevelItemCount(), 2);
+        auto* top = panel->topLevelItem(1);
+        QVERIFY(top->text(0) == "mine (database)" && top->text(1) == "editable" && panel->topLevelItem(0)->text(1) == "read-only");
+        const auto layer = [&] { return panel->layers().at(1); };
+        QVERIFY(layer().editable && !layer().copy && layer().groups.size() == 2 && layer().groups[1].name == "stroma");
+        QCOMPARE(editor->target(), layer().groups[0].key);
+
+        // drawn and changed without any question, in the file itself
+        e.key(Qt::Key_X);
+        e.click(300, 200);
+        QCOMPARE(e.selected().size(), 1);
+        QVERIFY(e.selected()[0].info.geometry.type == cs::Geometry::Type::Point && e.asked == 0);
+        e.key(Qt::Key_L);
+        e.click(300, 300), e.click(350, 300);
+        e.click(350, 350);
+        e.key(Qt::Key_Return);
+        QVERIFY(e.selected()[0].info.geometry.type == cs::Geometry::Type::Line && e.selected()[0].info.geometry.length() == 100);
+        QTRY_VERIFY(!e.w.busy());
+        e.key(Qt::Key_E);
+        // the point and the line are picked and moved; a vertex of the line too
+        e.click(302, 201);
+        QVERIFY(e.selected().at(0).info.geometry.type == cs::Geometry::Type::Point);
+        e.drag(300, 200, 310, 220);
+        const auto moved = e.selected()[0].info.geometry.parts[0][0];
+        QVERIFY(std::abs(moved.x - 310) <= 1 && std::abs(moved.y - 220) <= 1);
+        e.click(325, 300);
+        QVERIFY(e.selected().at(0).info.geometry.type == cs::Geometry::Type::Line);
+        e.drag(350, 350, 350, 400);
+        QVERIFY(std::abs(e.selected()[0].info.geometry.length() - 150) <= 1 && e.selected()[0].info.geometry.parts[0].size() == 3);
+        QCOMPARE(e.asked, 0);
+        QVERIFY(cs::Sidecar::find(path.toStdString()).empty());
+        QVERIFY(cs::Sidecar(path.toStdString()).object(1)->geometry == e.selected()[0].info.geometry);
+
+        // the save point of the database
+        const int source = panel->stores()[1].source;
+        QTRY_COMPARE(editor->unsavedInStore(source), 4);  // edits, not objects
+        panel->setCurrentItem(top);
+        const auto save = [&] { return action(e.w, "Save database “mine”"); };
+        QVERIFY(save()->isEnabled());
+        save()->trigger();
+        QVERIFY(editor->unsavedInStore(source) == 0 && !save()->isEnabled());
+        e.key(Qt::Key_Delete);
+        QTRY_COMPARE(editor->unsavedInStore(source), 1);
+        onDialog("", [](QDialog* d) { button(d, "Revert")->click(); });
+        action(e.w, "Revert “mine” to saved…")->trigger();
+        QTRY_COMPARE(editor->unsavedInStore(source), 0);
+        QTRY_COMPARE(layer().objects, 2);
+
+        // structure
+        QVERIFY(editor->createGroup(layer().key, "necrosis") && layer().groups.size() == 3 && editor->target() == layer().groups[2].key);
+        QVERIFY(!editor->createGroup(layer().key, "tumour"));
+        QVERIFY(editor->renameGroup(layer().groups[2].key, "debris") && layer().groups[2].name == "debris");
+        QVERIFY(editor->renameLayer(layer().key, "regions") && layer().name == "regions");
+
+        // copies and moves between databases are one step each
+        e.click(180, 180);
+        QCOMPARE(e.ids(), std::vector<int64_t>{5});
+        const int debris = layer().groups[2].key;
+        QVERIFY(editor->transfer({e.selected()[0].ref}, debris, false));
+        QVERIFY(e.asked == 0 && e.selected()[0].ref.source == source && e.selected()[0].group == debris);
+        QVERIFY(e.selected()[0].info.values.at("size") == 2.5 && *e.selected()[0].info.name == "cell 5");
+        QTRY_COMPARE(layer().objects, 3);
+        editor->undo();
+        QTRY_COMPARE(layer().objects, 2);
+        e.click(450, 450);
+        QCOMPARE(e.ids(), std::vector<int64_t>{7});
+        e.answer(true);  // moving takes it out of the read-only one, so out of its copy
+        onDialog("moveSelected", [&](QDialog* d) {
+            auto* to = d->findChild<QComboBox*>("toLayer");
+            to->setCurrentIndex(to->findText("mine (database) / regions"));
+            auto* group = d->findChild<QComboBox*>("toGroup");
+            group->setCurrentIndex(group->findText("stroma"));
+            d->findChild<QPushButton*>("move")->click();
+        });
+        // the question about the copy comes after the dialog
+        action(e.w, "Copy or move selected to…")->trigger();
+        QCOMPARE(e.asked, 1);
+        QTRY_COMPARE(layer().objects, 3);
+        QTRY_COMPARE(panel->layers()[0].objects, 2);
+        QCOMPARE(e.selected().at(0).group, layer().groups[1].key);
+        editor->undo();
+        QTRY_COMPARE(layer().objects, 2);
+        QTRY_COMPARE(panel->layers()[0].objects, 3);
+        editor->redo();
+        QTRY_COMPARE(layer().objects, 3);
+        QTRY_COMPARE(panel->layers()[0].objects, 2);
+
+        // everything of the read-only one with its edits, as a new database
+        onDialog("saveAs", [&](QDialog* d) {
+            d->findChild<QLineEdit*>("name")->setText("whole");
+            button(d, "Save")->click();
+        });
+        panel->setCurrentItem(panel->topLevelItem(0));
+        action(e.w, "Save “cells” as new database…")->trigger();
+        QCOMPARE(panel->topLevelItemCount(), 3);
+        QVERIFY(panel->topLevelItem(2)->text(0) == "whole (database)" && panel->stores()[2].own);
+        QTRY_COMPARE(panel->layers().at(2).objects, 2);
+
+        // deleting ends the history
+        QVERIFY(editor->canUndo());
+        QVERIFY(editor->removeGroup(layer().groups[1].key) && layer().groups.size() == 2);
+        QTRY_COMPARE(layer().objects, 2);
+        QVERIFY(!editor->canUndo() && !editor->canRedo());
+        QVERIFY(editor->removeLayer(layer().key));
+        QCOMPARE(panel->layers().size(), 2);
+        // without its copy the layer of the store shows again
+        QVERIFY(panel->layers()[0].editable && editor->removeLayer(panel->layers()[0].key));
+        QVERIFY(panel->layers().size() == 2 && !panel->layers()[0].editable && panel->topLevelItem(0)->childCount() == 1);
+        QTRY_COMPARE(panel->layers()[0].objects, 3);
+
+        editor->close(source);
+        QVERIFY(panel->topLevelItemCount() == 2 && panel->stores().size() == 2);
+        // and again, as any other
+        QVERIFY(e.w.openAnnotation(path.toStdString()) && panel->stores()[2].own);
+    }
+
+    void measuringStoresNothing() {
+        Editing e;
+        e.key(Qt::Key_M);
+        e.drag(300, 200, 400, 200);
+        QVERIFY(!e.w.editor()->canUndo() && e.selected().empty() && e.asked == 0);
+        QCOMPARE(cs::lengthText(100, 0.5), "50.0 µm");
+        QCOMPARE(cs::lengthText(8000, 0.25), QLocale().toString(2.0, 'f', 3) + " mm");
+        const auto shown = e.w.canvas()->grab().toImage();
+        e.key(Qt::Key_Escape);
+        QVERIFY(e.w.canvas()->grab().toImage() != shown);
+        QCOMPARE(e.w.tools()->tool(), cs::Tools::Tool::Measure);
+        e.key(Qt::Key_Escape);
     }
 
     void zarrFolderIsChosenLikeAFile() {

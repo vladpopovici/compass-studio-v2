@@ -15,7 +15,7 @@ namespace cs {
 
 /// Selection and editing. Every action is stored at once in the curation database of
 /// its store and can be undone; the store is never changed. The first edit of one of
-/// its layers asks to make an editable copy. Changes, also those of other programs
+/// its layers asks to make an editable copy. A database made here is edited itself. Changes, also those of other programs
 /// with the same file open, reach the panel through the database's log.
 class Editor : public QObject {
     Q_OBJECT
@@ -30,7 +30,13 @@ public:
 
     /// Adds a store with its curation database, if it has one; false when it is already open.
     bool open(std::shared_ptr<const AnnotationStore> store, const QString& name);
+    void close(int source);
     void clear();
+    bool isOwn(int source) const;
+    std::filesystem::path pathOf(int source) const { return sources_.at(source).store->path(); }
+    /// Everything of a store and its edits in one new database, made in the background
+    /// behind a progress window. False when it failed or was cancelled.
+    bool saveAs(int source, const std::filesystem::path& to, const QString& name);
 
     const std::vector<Selected>& selection() const { return selection_; }
     void select(std::optional<ObjectRef> object, bool toggle = false);
@@ -46,6 +52,8 @@ public:
     bool reshape(const std::vector<std::pair<ObjectRef, Geometry>>& shapes);
     bool removeSelected();
     bool setGroup(const std::vector<ObjectRef>& objects, int group);
+    /// Copies or moves objects into a group of any layer of any open database, and selects them there.
+    bool transfer(const std::vector<ObjectRef>& objects, int group, bool move);
     bool setValue(const std::vector<ObjectRef>& objects, const QString& name, std::optional<double> value);
     /// Asks to copy the layers of these objects if they cannot be edited yet.
     bool makeEditable(const std::vector<ObjectRef>& objects);
@@ -59,12 +67,29 @@ public:
     void discardSession();
 
     bool createLayer(int source, const QString& name, const QStringList& groups);
+    /// A new layer with objects in it, as read from a file.
+    bool importLayer(int source, const QString& name, const std::vector<std::string>& groups, const std::vector<Sidecar::NewObject>& objects);
+    bool createGroup(int layer, const QString& name);
+    bool renameLayer(int layer, const QString& name);
+    bool renameGroup(int group, const QString& name);
+    /// Not to be undone, and neither are earlier edits of the same database.
+    bool removeLayer(int layer);
+    bool removeGroup(int group);
     int unsaved(int layer) const;
     void saveLayer(int layer);
     void discardLayer(int layer);
+    /// The same for all layers of a store.
+    int unsavedInStore(int source) const;
+    void saveStore(int source);
+    void discardStore(int source);
+    /// The databases to read objects of a layer from.
+    std::shared_ptr<const AnnotationStore> storeOf(int layer) const { return panel_->storeOfLayer(layer); }
 
     /// Looks for changes made by other programs; runs every second.
     void poll();
+    /// Runs `work` on another thread, with a progress window if it takes long. False when it
+    /// was cancelled; an error is thrown.
+    bool inBackground(const QString& title, const QString& text, const std::function<void(const std::atomic<bool>*)>& work);
 
 signals:
     void selectionChanged();
@@ -74,21 +99,26 @@ signals:
 private:
     struct Source {
         std::shared_ptr<const AnnotationStore> store;
-        std::unique_ptr<Sidecar> sidecar;  // null until there is something to store
+        std::unique_ptr<Sidecar> sidecar;  // null until there is something to store; of the store itself if own
+        bool own = false;
         int64_t applied = 0;               // the last revision shown
         int64_t version = 0;
         std::map<int, int> unsaved;  // by layer key
     };
     struct Step {
-        int source;
-        int64_t revision;  // to undo; for redo, the one that undid it
+        std::vector<std::pair<int, int64_t>> parts;  // source and revision to undo; for redo, the one that undid it
         double time;
         bool here;  // made since the image was opened
+
+        bool in(int source) const { return parts.size() == 1 && parts[0].first == source; }
     };
     std::optional<Selected> look(ObjectRef ref) const;
     void refreshSelection();
     bool ensureEditable(int layer);
     bool copyLayer(Source& s, const AnnotationPanel::Layer& layer);
+    Sidecar& sidecarFor(int source);
+    bool changeStructure(int source, const std::function<void(Sidecar&)>& change, const QString& failed);
+    void forgetHistory(int source);
     void attach(int source, const std::filesystem::path& path);
     void relist(int source);
     void restoreHistory(int source);
@@ -96,6 +126,7 @@ private:
     void countUnsaved();
     std::optional<Sidecar::Committed> commit(int source, const QJsonArray& ops, const QString& client);
     std::optional<Sidecar::Committed> act(int source, const QJsonArray& ops);
+    void pickTarget();
     bool onLayers(const std::vector<ObjectRef>& objects, const std::function<QJsonObject(ObjectRef)>& make);
     void step(std::vector<Step>& from, std::vector<Step>& to, const char* label, const QString& done);
 

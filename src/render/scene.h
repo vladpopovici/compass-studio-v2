@@ -8,7 +8,7 @@
 
 namespace cs {
 
-/// One visible annotation group. Later ones are drawn over earlier ones.
+/// The polygons, lines or points of a visible annotation group. Later ones are drawn over earlier ones.
 struct GroupLayer {
     PolygonSetPtr polygons;
     uint32_t color = 0xffffffff;  // 0xffRRGGBB
@@ -42,7 +42,7 @@ struct Scene {
     std::vector<GroupLayer> groups;
     SceneStyle style;
 
-    float fillAlpha(const GroupLayer& g) const { return style.fill ? g.fillOpacity * style.annotationOpacity : 0; }
+    float fillAlpha(const GroupLayer& g) const { return style.fill && g.polygons->kind() == ShapeKind::Polygon ? g.fillOpacity * style.annotationOpacity : 0; }
 };
 
 }  // namespace cs

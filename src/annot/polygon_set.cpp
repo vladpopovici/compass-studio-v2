@@ -57,7 +57,14 @@ struct PolygonSet::Lazy {
     std::atomic<bool> done = false;
 };
 
-PolygonSet::PolygonSet(std::vector<PolygonBatch> batches) : lazy_(std::make_shared<Lazy>()) {
+void PolygonBatch::add(int64_t id, float x, float y) {
+    rings.xy.insert(rings.xy.end(), {x, y});
+    rings.ringStart.push_back(rings.vertices());
+    ids.push_back(id), boxes.push_back({x - kPointRadius, y - kPointRadius, x + kPointRadius, y + kPointRadius});
+    firstRing.push_back(rings.rings());
+}
+
+PolygonSet::PolygonSet(std::vector<PolygonBatch> batches, ShapeKind kind) : kind_(kind), lazy_(std::make_shared<Lazy>()) {
     struct Ref {
         int32_t row, col;  // large polygons: row -1, col their number, so each is a chunk of its own
         float area;
@@ -68,14 +75,15 @@ PolygonSet::PolygonSet(std::vector<PolygonBatch> batches) : lazy_(std::make_shar
     for (const auto& b : batches) total += b.ids.size();
     refs.reserve(total);
     const auto cell = [](float a, float b) { return int32_t(std::floor((a + b) / 2 / kCell)); };
+    const auto areaOf = [&](const Box& b) { return kind == ShapeKind::Line ? std::max(b.width(), b.height()) * std::max(b.width(), b.height()) : b.area(); };
     int32_t large = 0;
     for (uint32_t b = 0; b < batches.size(); ++b)
         for (uint32_t i = 0; i < batches[b].ids.size(); ++i) {
             const Box& box = batches[b].boxes[i];
             if (std::max(box.width(), box.height()) > kCell / 4.f)
-                refs.push_back({-1, large++, box.area(), b, i});
+                refs.push_back({-1, large++, areaOf(box), b, i});
             else
-                refs.push_back({cell(box.y0, box.y1), cell(box.x0, box.x1), box.area(), b, i});
+                refs.push_back({cell(box.y0, box.y1), cell(box.x0, box.x1), areaOf(box), b, i});
         }
     const auto before = [](const Ref& a, const Ref& b) {
         return std::tuple(a.row, a.col, -a.area, a.batch, a.index) < std::tuple(b.row, b.col, -b.area, b.batch, b.index);
@@ -147,11 +155,11 @@ size_t PolygonSet::bytes() const {
     return n;
 }
 
-bool PolygonSet::hasTriangles() const { return lazy_->done; }
+bool PolygonSet::hasTriangles() const { return kind_ != ShapeKind::Polygon || lazy_->done; }
 
 const PolygonSet::Triangles& PolygonSet::triangles() const {
     std::call_once(lazy_->once, [this] {
-        const uint32_t n = size();
+        const uint32_t n = kind_ == ShapeKind::Polygon ? size() : 0;
         constexpr uint32_t kBlock = 1 << 10;
         const int blocks = int((n + kBlock - 1) / kBlock);
         std::vector<std::vector<uint32_t>> made(blocks);

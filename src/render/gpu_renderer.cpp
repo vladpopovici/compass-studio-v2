@@ -56,7 +56,7 @@ struct PolygonBuffers {
 
 struct GpuRenderer::Impl {
     GL* gl = nullptr;
-    std::unique_ptr<QOpenGLShaderProgram> tiles, shapes, cover, overlay;
+    std::unique_ptr<QOpenGLShaderProgram> tiles, shapes, points, cover, overlay;
     GLuint empty = 0;  // vertex array without attributes
     GLuint marks = 0;
     int marksWidth = 0, marksHeight = 0;
@@ -138,7 +138,7 @@ struct GpuRenderer::Impl {
         if (p.set) return p;
         p.set = set;
         const Rings& r = set->rings;
-        const size_t sizes[] = {r.xy.size() * 4, (size_t(r.vertices()) + r.rings()) * 4, set->triangles().indices.size() * 4};
+        const size_t sizes[] = {r.xy.size() * 4, lineBytes(*set), set->triangles().indices.size() * 4};
         p.total = sizes[0] + sizes[1] + sizes[2];
         gl->glGenVertexArrays(1, &p.array);
         gl->glBindVertexArray(p.array);
@@ -152,6 +152,10 @@ struct GpuRenderer::Impl {
         gl->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
         gl->glBindVertexArray(0);
         return p;
+    }
+
+    static size_t lineBytes(const PolygonSet& set) {
+        return set.kind() == ShapeKind::Point ? 0 : (size_t(set.rings.vertices()) + set.rings.rings()) * 4;
     }
 
     /// Line indices [from, from + n): the vertices of every ring in turn, a restart after each.
@@ -180,7 +184,7 @@ struct GpuRenderer::Impl {
             const void* data;  // null: line indices, made as needed
             size_t size;
         } parts[] = {{p.vertices, r.xy.data(), r.xy.size() * 4},
-                     {p.lines, nullptr, (size_t(r.vertices()) + r.rings()) * 4},
+                     {p.lines, nullptr, lineBytes(*p.set)},
                      {p.triangles, t.indices.data(), t.indices.size() * 4}};
         size_t before = 0;
         for (const auto& part : parts) {
@@ -239,6 +243,21 @@ void GpuRenderer::initialize() {
         layout(location = 0) in vec2 at; uniform vec2 origin; uniform vec2 scale;
         void main() { vec2 p = (at - origin) * scale; gl_Position = vec4(p.x - 1.0, 1.0 - p.y, 0.0, 1.0); })",
                              "uniform vec4 fill; out vec4 color; void main() { color = fill; }");
+    // the disc of the CPU renderer, pixel by pixel
+    d.points = Impl::program(R"(
+        layout(location = 0) in vec2 at; uniform vec2 origin; uniform float zoom; uniform vec2 size; uniform float diameter;
+        void main() {
+            vec2 p = (floor((at - origin) * zoom) + 0.5) / size;
+            gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+            gl_PointSize = diameter;
+        })",
+                             R"(
+        uniform vec4 fill; uniform float diameter; out vec4 color;
+        void main() {
+            float q = length(gl_PointCoord * diameter - 0.5 * diameter), rim = floor(diameter / 2.0) + 0.35;
+            if (q > rim) discard;
+            color = vec4(diameter >= 7.0 && q > rim - 1.0 ? fill.rgb * 0.5 : fill.rgb, fill.a);
+        })");
     d.gl->glGenVertexArrays(1, &d.empty);
 }
 
@@ -295,6 +314,7 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
     const float minArea = float(scene.style.minShapeArea / (view.scale * view.scale));
     std::vector<GLsizei> lineCount, triangleCount;
     std::vector<const void*> lineAt, triangleAt;
+    std::vector<GLint> pointAt;
     long shapes = 0;
     for (const auto& g : scene.groups) {
         // reserving memory for every group in one frame would take long
@@ -313,15 +333,22 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
         }
         const PolygonSet& set = *g.polygons;
         const auto& t = set.triangles();
-        lineCount.clear(), lineAt.clear(), triangleCount.clear(), triangleAt.clear();
+        const ShapeKind kind = set.kind();
+        lineCount.clear(), lineAt.clear(), triangleCount.clear(), triangleAt.clear(), pointAt.clear();
         for (const auto& c : set.chunks) {
             if (c.box.x0 > view.right() || c.box.x1 < view.x || c.box.y0 > view.bottom() || c.box.y1 < view.y) continue;
             const uint32_t end = c.first + set.countAtLeast(c, minArea);
             if (end == c.first) continue;
             g.forRuns(c.first, end, [&](uint32_t from, uint32_t to) {
                 shapes += to - from;
-                const size_t l0 = p.lineStart(from), l1 = p.lineStart(to), t0 = t.start[from], t1 = t.start[to];
+                if (kind == ShapeKind::Point) {
+                    lineCount.push_back(GLsizei(to - from)), pointAt.push_back(GLint(from));  // one vertex each
+                    return;
+                }
+                const size_t l0 = p.lineStart(from), l1 = p.lineStart(to);
                 lineCount.push_back(GLsizei(l1 - l0)), lineAt.push_back(reinterpret_cast<const void*>(l0 * 4));
+                if (kind == ShapeKind::Line) return;
+                const size_t t0 = t.start[from], t1 = t.start[to];
                 if (t1 > t0) triangleCount.push_back(GLsizei(t1 - t0)), triangleAt.push_back(reinterpret_cast<const void*>(t0 * 4));
             });
         }
@@ -329,6 +356,35 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
         const QVector4D color(channel(g.color, 16), channel(g.color, 8), channel(g.color, 0), scene.style.annotationOpacity);
         const float fillAlpha = scene.fillAlpha(g);
         gl->glBindVertexArray(p.array);
+        if (kind == ShapeKind::Point) {
+            d.points->bind();
+            d.points->setUniformValue("origin", float(view.x), float(view.y));
+            d.points->setUniformValue("zoom", float(view.scale));
+            d.points->setUniformValue("size", float(view.width), float(view.height));
+            d.points->setUniformValue("diameter", float(pointDiameter(view.scale)));
+            d.points->setUniformValue("fill", color);
+            gl->glEnable(GL_PROGRAM_POINT_SIZE);
+            gl->glMultiDrawArrays(GL_POINTS, pointAt.data(), lineCount.data(), GLsizei(lineCount.size()));
+            gl->glDisable(GL_PROGRAM_POINT_SIZE);
+            d.shapes->bind();
+            continue;
+        }
+        if (kind == ShapeKind::Line) {
+            // two pixels wide: drawn four times, but every pixel once
+            d.shapes->setUniformValue("fill", color);
+            gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p.lines);
+            gl->glEnable(GL_STENCIL_TEST);
+            gl->glStencilFunc(GL_EQUAL, 0, 1);
+            gl->glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+            for (int k = 0; k < 4; ++k) {
+                d.shapes->setUniformValue("origin", float(view.x - (k & 1) / view.scale), float(view.y - (k >> 1) / view.scale));
+                gl->glMultiDrawElements(GL_LINE_STRIP, lineCount.data(), GL_UNSIGNED_INT, lineAt.data(), GLsizei(lineCount.size()));
+            }
+            gl->glDisable(GL_STENCIL_TEST);
+            gl->glClear(GL_STENCIL_BUFFER_BIT);
+            d.shapes->setUniformValue("origin", float(view.x), float(view.y));
+            continue;
+        }
         if (fillAlpha > 0 && !triangleCount.empty()) {
             d.shapes->setUniformValue("fill", QVector4D(color.toVector3D(), fillAlpha));
             gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p.triangles);

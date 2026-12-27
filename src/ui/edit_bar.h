@@ -16,9 +16,6 @@ class EditBar : public QToolBar {
 public:
     EditBar(AnnotationPanel* panel, Editor* editor, Tools* tools, QWidget* parent);
     void fill(QMenu* menu) const;
-    /// Asks for the name and groups of a new layer; `layer` proposes the file.
-    void newLayer(int layer = -1);
-    void discardLayer(int layer);
 
 private:
     void refresh();
@@ -27,7 +24,7 @@ private:
     Editor* editor_;
     Tools* tools_;
     std::map<Tools::Tool, QAction*> toolActions_;
-    QAction *undo_, *redo_, *remove_, *clear_, *discard_, *newLayer_, *finish_;
+    QAction *undo_, *redo_, *remove_, *clear_, *discard_, *finish_;
     QComboBox *layer_, *group_;
 };
 

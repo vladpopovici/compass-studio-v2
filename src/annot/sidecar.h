@@ -24,6 +24,9 @@ namespace cs {
 /// operations with their inverses, where copies came from, and save points. Both
 /// programs can have it open at the same time.
 ///
+/// A database made here ("own") is a store with the same tables in it, so it is edited
+/// directly. COMPASS reads it like any other of its stores.
+///
 /// Operations are JSON objects as in that log:
 ///   create {group_id, geometry, object_id?, name?, values?}, delete {object_id},
 ///   update_geometry {object_id, geometry}, move {object_id, group_id},
@@ -40,6 +43,24 @@ public:
 
     /// Opens it, or creates it. Throws when it belongs to another store.
     Sidecar(const std::filesystem::path& path, const std::filesystem::path& store);
+
+    /// Whether a store was made by create or saveAs, and so may be edited itself.
+    static bool isOwn(const std::filesystem::path& store);
+    /// Opens such a store for editing.
+    explicit Sidecar(const std::filesystem::path& own);
+    bool own() const { return store_.empty(); }
+
+    struct ImageInfo {
+        int width = 0, height = 0;
+        std::optional<double> micronsPerPixel;
+    };
+    /// Makes an empty one. Throws when the file exists.
+    static void create(const std::filesystem::path& path, const std::string& name, const ImageInfo& image);
+    /// Makes one with the layers of `store`, those with a copy in `edits` as they are
+    /// there, and the layers made there. Throws when the file exists; nothing is left
+    /// behind when it fails or `cancel` becomes true.
+    static void saveAs(const std::filesystem::path& path, const std::string& name, const std::filesystem::path& store,
+                       const std::optional<std::filesystem::path>& edits, const std::atomic<bool>* cancel = nullptr);
 
     const std::filesystem::path& path() const { return path_; }
     int64_t revision() const;
@@ -67,6 +88,22 @@ public:
     int64_t fork(int64_t storeLayer, const std::atomic<bool>* cancel = nullptr);
     std::map<int64_t, int64_t> forks() const;  // store layer -> copy
     int64_t createLayer(const std::string& name, const std::vector<std::string>& groups);
+    struct NewObject {
+        size_t group;  // index into the names given
+        Geometry geometry;
+        std::optional<std::string> name;
+        std::map<std::string, double> values;
+    };
+    /// The same with objects in it. Their geometries must have been checked.
+    int64_t createLayer(const std::string& name, const std::vector<std::string>& groups, const std::vector<NewObject>& objects,
+                        const std::atomic<bool>* cancel = nullptr);
+    int64_t createGroup(int64_t layer, const std::string& name);
+    void renameLayer(int64_t layer, const std::string& name);
+    void renameGroup(int64_t group, const std::string& name);
+    /// With their objects. This cannot be undone, nor can operations on those objects.
+    void removeLayer(int64_t layer, const std::atomic<bool>* cancel = nullptr);
+    void removeGroup(int64_t group, const std::atomic<bool>* cancel = nullptr);
+    static QJsonObject valuesToJson(const std::map<std::string, double>& values);
 
     /// Revisions that changed the layer after its save point.
     std::set<int64_t> unsaved(int64_t layer) const;
@@ -85,6 +122,7 @@ private:
     };
     std::vector<Unsaved> unsavedEntries(int64_t layer) const;
     QJsonObject applyOne(const QJsonObject& op, std::vector<int64_t>& created);
+    void insertObject(int64_t id, int64_t group, const Geometry& g, const std::optional<std::string>& name, const QJsonObject& values);
     std::map<std::string, double> setValues(int64_t object, const QJsonObject& values);
     int64_t allocate(const char* table, const char* column, const char* key, int64_t n);
     int64_t bump(const QJsonArray& ops, const QJsonArray& inverse, const QString& client);
@@ -92,8 +130,15 @@ private:
     int64_t groupOf(int64_t object) const;
     int64_t layerOf(int64_t group) const;
     void transaction(const std::function<void()>& body);
+    /// The same, given up when `cancel` becomes true.
+    void transaction(const std::atomic<bool>* cancel, const std::function<void()>& body);
+    /// Copies a layer of an attached database, `from`. Objects made in Compass Studio get
+    /// new numbers from `renumber` on; without it they are refused.
+    int64_t copyLayer(const std::string& from, int64_t layer, std::optional<int64_t> renumber);
+    void removeObjects(const char* groups, int64_t id);
+    Sidecar(const std::filesystem::path& path, const std::filesystem::path& store, Database::Mode mode);
 
-    std::filesystem::path path_, store_;
+    std::filesystem::path path_, store_;  // store_ is empty for a database made here
     Database db_;
 };
 

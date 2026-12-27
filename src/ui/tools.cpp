@@ -1,5 +1,6 @@
 #include "ui/tools.h"
 
+#include <QLocale>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTimer>
@@ -54,6 +55,9 @@ struct Projection {
 
 std::vector<Point> rectangle(Point a, Point b) { return {a, {b.x, a.y}, b, {a.x, b.y}, a}; }
 
+/// Vertices of a part that can be moved: the last of a ring is its first.
+size_t movable(const Geometry& g, size_t part) { return g.parts[part].size() - (g.type == Geometry::Type::Polygon); }
+
 bool overlaps(const Geometry::Bounds& b, const View& v) { return b.x1 >= v.x && b.x0 <= v.right() && b.y1 >= v.y && b.y0 <= v.bottom(); }
 
 }  // namespace
@@ -69,7 +73,7 @@ Tools::Tools(Canvas* canvas, AnnotationPanel* panel, Editor* editor, QObject* pa
 double Tools::toImage(double screenPixels) const { return screenPixels * canvas_->devicePixelRatioF() / canvas_->view().scale; }
 
 void Tools::update() {
-    canvas_->setOverlayVisible(!editor_->selection().empty() || !path_.empty());
+    canvas_->setOverlayVisible(!editor_->selection().empty() || !path_.empty() || measured_);
     canvas_->updateOverlay();
     canvas_->updateCursor();
 }
@@ -78,6 +82,7 @@ void Tools::setTool(Tool tool) {
     if (tool == tool_) return;
     tool_ = tool;
     hover_ = {};
+    measured_.reset();
     setPath({});
     emit toolChanged();
     if (tool == Tool::Shape && editor_->selection().size() > kMostObjects)
@@ -87,6 +92,7 @@ void Tools::setTool(Tool tool) {
 void Tools::clear() {
     hover_ = held_ = {};
     original_.clear(), working_.clear();
+    measured_.reset();
     setPath({});
 }
 
@@ -99,6 +105,7 @@ void Tools::setPath(std::vector<Point> path) {
 
 void Tools::cancel() {
     if (isDrawing()) setPath({});
+    else if (measured_) measured_.reset(), update();
     else editor_->select({});
 }
 
@@ -111,16 +118,17 @@ bool Tools::removeLast() {
 }
 
 void Tools::finish() {
-    if (tool_ != Tool::Polygon || path_.empty()) return;
+    if (!byClicks() || path_.empty()) return;
+    const size_t least = tool_ == Tool::Line ? 2 : 3;
     // the second click of a double click can land beside the first
-    if (path_.size() > 3 && std::hypot(path_.back().x - path_[path_.size() - 2].x, path_.back().y - path_[path_.size() - 2].y) < toImage(4)) path_.pop_back();
-    if (path_.size() < 3) return emit hint(tr("A polygon needs at least three vertices"));
-    create(path_);
+    if (path_.size() > least && std::hypot(path_.back().x - path_[path_.size() - 2].x, path_.back().y - path_[path_.size() - 2].y) < toImage(4)) path_.pop_back();
+    if (path_.size() < least) return emit hint(tool_ == Tool::Line ? tr("A line needs at least two vertices") : tr("A polygon needs at least three vertices"));
+    create({tool_ == Tool::Line ? Geometry::Type::Line : Geometry::Type::Polygon, {path_}});
 }
 
-void Tools::create(std::vector<Point> ring) {
+void Tools::create(Geometry geometry) {
     // left on screen until stored, and after a refusal so that a polygon can be corrected
-    if (editor_->create(clean({Geometry::Type::Polygon, {std::move(ring)}})) || tool_ != Tool::Polygon) setPath({});
+    if (editor_->create(clean(geometry)) || !byClicks()) setPath({});
 }
 
 // -- changing shapes
@@ -132,12 +140,16 @@ Tools::Grip Tools::gripAt(Point at) const {
     double nearest = reach;
     for (const auto& s : editor_->selection()) {
         const auto& g = s.info.geometry;
-        if (g.type != Geometry::Type::Polygon) continue;
+        if (g.type == Geometry::Type::Point) {
+            const auto& p = g.parts[0][0];
+            if (const double d = std::hypot(p.x - at.x, p.y - at.y); d < nearest) nearest = d, best = {Grip::Kind::Inside, s.ref, 0, 0};
+            continue;
+        }
         const auto b = g.bounds();
         if (at.x < b.x0 - reach || at.x > b.x1 + reach || at.y < b.y0 - reach || at.y > b.y1 + reach) continue;
         // a vertex first, then an edge
         for (size_t p = 0; p < g.parts.size(); ++p)
-            for (size_t i = 0; i + 1 < g.parts[p].size(); ++i)
+            for (size_t i = 0; i < movable(g, p); ++i)
                 if (const double d = std::hypot(g.parts[p][i].x - at.x, g.parts[p][i].y - at.y); d < nearest) nearest = d, best = {Grip::Kind::Vertex, s.ref, p, i};
         if (best.kind == Grip::Kind::Vertex) continue;
         double edge = toImage(5);
@@ -154,7 +166,10 @@ void Tools::removeVertex(const Grip& grip) {
         if (s.ref != grip.object) continue;
         Geometry g = s.info.geometry;
         auto& ring = g.parts[grip.part];
-        if (ring.size() > 4) {
+        if (g.type == Geometry::Type::Line) {
+            if (ring.size() < 3) return emit hint(tr("A line needs at least two vertices"));
+            ring.erase(ring.begin() + ptrdiff_t(grip.at));
+        } else if (ring.size() > 4) {
             ring.pop_back();
             ring.erase(ring.begin() + ptrdiff_t(grip.at));
             ring.push_back(ring.front());
@@ -173,13 +188,13 @@ void Tools::removeVertex(const Grip& grip) {
 bool Tools::press(Point at, Qt::KeyboardModifiers modifiers) {
     from_ = cursor_ = at;
     dropClick_ = false;
-    if (tool_ == Tool::Freehand || tool_ == Tool::Rectangle || tool_ == Tool::Ellipse) return true;
+    if (tool_ == Tool::Freehand || tool_ == Tool::Rectangle || tool_ == Tool::Ellipse || tool_ == Tool::Measure) return true;
     if (tool_ != Tool::Shape || (modifiers & Qt::ShiftModifier)) return false;
     held_ = gripAt(at);
     if (held_.kind == Grip::Kind::None) return false;
     askFirst_ = changed_ = false;
     original_.clear(), working_.clear();
-    if (modifiers & Qt::AltModifier) return true;  // see click
+    if (modifiers & Qt::AltModifier) held_.kind = Grip::Kind::Inside;  // a line has no inside to drag
     for (const auto& s : editor_->selection()) {
         if (s.ref != held_.object && held_.kind != Grip::Kind::Inside) continue;
         if (!panel_->layer(s.layer)->editable) askFirst_ = true;
@@ -190,6 +205,10 @@ bool Tools::press(Point at, Qt::KeyboardModifiers modifiers) {
 
 void Tools::drag(Point at) {
     cursor_ = at;
+    if (tool_ == Tool::Measure) {
+        measured_ = {from_, at};
+        return update();
+    }
     if (tool_ == Tool::Freehand) {
         if (path_.empty()) path_.push_back(from_);
         if (std::hypot(at.x - path_.back().x, at.y - path_.back().y) >= toImage(1)) path_.push_back(at);
@@ -215,7 +234,7 @@ void Tools::drag(Point at) {
             ring.insert(ring.begin() + ptrdiff_t(held_.at) + 1, at);
         } else {
             ring[held_.at] = {ring[held_.at].x + by.x, ring[held_.at].y + by.y};
-            if (held_.at == 0) ring.back() = ring[0];
+            if (held_.at == 0 && working_.at(held_.object).type == Geometry::Type::Polygon) ring.back() = ring[0];
         }
     }
     update();
@@ -228,7 +247,7 @@ void Tools::release() {
         if (ring.front() != ring.back()) ring.push_back(ring.front());
         // the hand gives far more vertices than the shape has
         if (tool_ == Tool::Freehand) ring = simplifyRing(ring, std::max(0.25, toImage(1)));
-        return create(std::move(ring));
+        return create({Geometry::Type::Polygon, {std::move(ring)}});
     }
     if (held_.kind == Grip::Kind::None) return;
     if (changed_) {
@@ -254,9 +273,11 @@ void Tools::release() {
 
 void Tools::click(Point at, Qt::KeyboardModifiers modifiers) {
     if (std::exchange(dropClick_, false)) return;
-    if (tool_ == Tool::Polygon) {
+    if (tool_ == Tool::Measure) return measured_.reset(), update();
+    if (tool_ == Tool::Point) return create({Geometry::Type::Point, {{at}}});
+    if (byClicks()) {
         cursor_ = at;
-        if (path_.size() >= 3 && std::hypot(path_[0].x - at.x, path_[0].y - at.y) < toImage(8)) return finish();
+        if (tool_ == Tool::Polygon && path_.size() >= 3 && std::hypot(path_[0].x - at.x, path_[0].y - at.y) < toImage(8)) return finish();
         auto path = path_;
         path.push_back(at);
         return setPath(std::move(path));
@@ -282,14 +303,14 @@ void Tools::click(Point at, Qt::KeyboardModifiers modifiers) {
 }
 
 bool Tools::doubleClick(Point) {
-    if (tool_ != Tool::Polygon || path_.empty()) return false;
+    if (!byClicks() || path_.empty()) return false;
     finish();
     return true;
 }
 
 void Tools::hover(Point at, Qt::KeyboardModifiers) {
     cursor_ = at;
-    if (tool_ == Tool::Polygon && !path_.empty()) return canvas_->updateOverlay();
+    if (byClicks() && !path_.empty()) return canvas_->updateOverlay();
     if (tool_ != Tool::Shape || editor_->selection().empty()) return;
     if (const Grip g = gripAt(at); g != hover_) hover_ = g, canvas_->updateOverlay();
 }
@@ -324,10 +345,15 @@ void Tools::paint(QPainter& p, const View& view, double ratio) {
         const auto it = working_.find(s.ref);
         const Geometry& g = it == working_.end() ? s.info.geometry : it->second;
         if (!overlaps(g.bounds(), view)) continue;
+        if (g.type == Geometry::Type::Point) {
+            const double r = pointDiameter(view.scale) / 2. / ratio + 3.5;
+            outlines.addEllipse(to(g.parts[0][0]), r, r);
+            continue;
+        }
         for (size_t k = 0; k < g.parts.size(); ++k) {
             to.add(outlines, g.parts[k]);
             if (!shape || handles.size() > kMostHandles) continue;
-            for (size_t i = 0; i + 1 < g.parts[k].size() && handles.size() <= kMostHandles; ++i)
+            for (size_t i = 0; i < movable(g, k) && handles.size() <= kMostHandles; ++i)
                 if (const QPointF q = to(g.parts[k][i]); to.shown.contains(q)) {
                     handles.push_back(q);
                     if (working_.empty() && hover_ == Grip{Grip::Kind::Vertex, s.ref, k, i}) hovered = q;
@@ -346,22 +372,50 @@ void Tools::paint(QPainter& p, const View& view, double ratio) {
         p.drawRect(QRectF(hovered->x() - 4.5, hovered->y() - 4.5, 9, 9));
     }
 
+    if (measured_) paintMeasure(p, view, ratio);
     if (path_.empty()) return;
     QPainterPath drawn;
     auto line = path_;
-    if (tool_ == Tool::Polygon) line.push_back(cursor_);
+    if (byClicks()) line.push_back(cursor_);
     to.add(drawn, line);
     stroke(drawn);
-    if (tool_ != Tool::Polygon) return;
+    if (!byClicks()) return;
     p.setPen(QPen(Qt::black, 1));
     for (size_t i = 0; i < path_.size(); ++i) {
         const QPointF q = to(path_[i]);
         if (!to.shown.contains(q)) continue;
-        const bool closes = i == 0 && path_.size() >= 3 && std::hypot(path_[0].x - cursor_.x, path_[0].y - cursor_.y) < toImage(8);
+        const bool closes = tool_ == Tool::Polygon && i == 0 && path_.size() >= 3 && std::hypot(path_[0].x - cursor_.x, path_[0].y - cursor_.y) < toImage(8);
         p.setBrush(closes ? QColor("#ffb000") : QColor(Qt::white));
         const double r = closes ? 5 : 3;
         p.drawRect(QRectF(q.x() - r, q.y() - r, 2 * r, 2 * r));
     }
+}
+
+QString lengthText(double pixels, std::optional<double> micronsPerPixel) {
+    const QLocale locale;
+    if (!micronsPerPixel) return QObject::tr("%1 px").arg(locale.toString(pixels, 'f', pixels < 10 ? 1 : 0));
+    const double um = pixels * *micronsPerPixel;
+    return um >= 1000 ? QObject::tr("%1 mm").arg(locale.toString(um / 1000, 'f', um < 10000 ? 3 : 2)) : QObject::tr("%1 µm").arg(locale.toString(um, 'f', um < 100 ? 1 : 0));
+}
+
+void Tools::paintMeasure(QPainter& p, const View& view, double ratio) const {
+    const auto at = [&](Point q) { return QPointF((q.x - view.x) * view.scale / ratio, (q.y - view.y) * view.scale / ratio); };
+    const QPointF a = at(measured_->first), b = at(measured_->second);
+    const double length = std::hypot(b.x() - a.x(), b.y() - a.y());
+    const QPointF across = length > 0 ? QPointF(-(b.y() - a.y()), b.x() - a.x()) / length * 6 : QPointF();
+    for (const auto& pen : {QPen(QColor(0, 0, 0, 200), 4), QPen(QColor("#ffb000"), 1.8)}) {
+        p.setPen(pen);
+        for (const auto& [from, to] : {std::pair{a, b}, {a - across, a + across}, {b - across, b + across}}) p.drawLine(from, to);
+    }
+    const auto* image = canvas_->image();
+    const QString text = lengthText(std::hypot(measured_->second.x - measured_->first.x, measured_->second.y - measured_->first.y), image ? image->micronsPerPixel() : std::nullopt);
+    QRectF box = p.fontMetrics().boundingRect(text).adjusted(-7, -4, 7, 4);
+    box.moveCenter(b + QPointF(b.x() < a.x() ? -box.width() / 2 - 8 : box.width() / 2 + 8, 0));
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, 200));
+    p.drawRoundedRect(box, 4, 4);
+    p.setPen(Qt::white);
+    p.drawText(box, Qt::AlignCenter, text);
 }
 
 }  // namespace cs

@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -23,20 +24,33 @@ struct Rings {
     uint32_t vertices() const { return uint32_t(xy.size() / 2); }
 };
 
-/// Polygons as read from a store, in any order.
+/// What a set holds. Lines are kept as rings that do not close, points as rings of one vertex.
+enum class ShapeKind { Polygon, Line, Point };
+
+/// Half the side of the box a point counts as, level-0 px. Points are drawn true to
+/// this size, but never larger than kLargestPoint on the screen.
+constexpr float kPointRadius = 8;
+constexpr double kLargestPoint = 9;
+/// Diameter of a point on the screen, in whole device pixels.
+inline int pointDiameter(double scale) { return int(std::clamp(2 * kPointRadius * scale, 1., kLargestPoint)) | 1; }
+
+/// Polygons, lines or points as read from a store, in any order.
 struct PolygonBatch {
     std::vector<int64_t> ids;
     std::vector<Box> boxes;
     std::vector<uint32_t> firstRing{0};  // per polygon, plus one
     Rings rings;
+
+    void add(int64_t id, float x, float y);  // a point
 };
 
-/// The polygons of one annotation group, ready to draw. Immutable once made.
+/// The polygons, lines or points of one annotation group, ready to draw. Immutable once made.
 ///
 /// Polygons are sorted into chunks: one per cell of a kCell x kCell grid (by box
 /// centre), and one per polygon too large for that. Within a chunk they are sorted
 /// by box area, largest first, so "large enough to draw as a shape at this zoom" is
-/// a prefix of the chunk and the rest are drawn as single pixels.
+/// a prefix of the chunk and the rest are drawn as single pixels. The area of a line is
+/// that of a square as wide as its longer side.
 class PolygonSet {
 public:
     static constexpr int kCell = 4096;         // level-0 pixels
@@ -59,7 +73,9 @@ public:
         std::vector<Run> runs;
     };
 
-    explicit PolygonSet(std::vector<PolygonBatch> batches);
+    explicit PolygonSet(std::vector<PolygonBatch> batches, ShapeKind kind = ShapeKind::Polygon);
+
+    ShapeKind kind() const { return kind_; }
 
     uint32_t size() const { return uint32_t(ids.size()); }
     /// Polygons of the chunk whose box covers at least `area` level-0 px^2.
@@ -92,6 +108,7 @@ public:
     Rings rings;
 
 private:
+    ShapeKind kind_;
     struct Lazy;
     std::vector<int32_t> detailOf_;                 // per polygon, -1 if simple
     std::vector<std::vector<Simplified>> details_;  // [detail][level]
@@ -99,5 +116,10 @@ private:
 };
 
 using PolygonSetPtr = std::shared_ptr<const PolygonSet>;
+
+/// A whole group; none of the three is null.
+struct GroupObjects {
+    PolygonSetPtr polygons, lines, points;
+};
 
 }  // namespace cs

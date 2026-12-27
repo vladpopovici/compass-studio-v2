@@ -87,12 +87,15 @@ public:
         const uint32_t r0 = s.detail ? 0 : s.set->firstRing[s.index];
         const uint32_t r1 = s.detail ? rings.rings() : s.set->firstRing[s.index + 1];
         const float* xy = rings.xy.data();
+        if (s.set->kind() == ShapeKind::Point) return point(sx(xy[2 * rings.ringStart[r0]]), sy(xy[2 * rings.ringStart[r0] + 1]), s.color);
         if (s.alpha) {
             forEdges(s, rings, r0, r1, true, [&](uint32_t v) { cross(xy + 2 * v); });
             fill(s.color, s.alpha);
         }
         ++stamp_;
-        forEdges(s, rings, r0, r1, false, [&](uint32_t v) { line(xy + 2 * v, s.color); });
+        // an open line has no inside to tell it apart, so it is two pixels wide
+        for (int k = 0; k < (s.set->kind() == ShapeKind::Line ? 4 : 1); ++k)
+            forEdges(s, rings, r0, r1, false, [&](uint32_t v) { line(xy + 2 * v, s.color, k & 1, k >> 1); });
     }
 
 private:
@@ -108,8 +111,8 @@ private:
             return;
         }
         for (const auto& run : s.detail->runs) {
-            if (sy(run.box.y1) < float(y0_) - 1 || sy(run.box.y0) > float(y1_) + 1 || sx(run.box.x0) > float(view_.width) + 1) continue;
-            if (!filling && sx(run.box.x1) < -1) continue;
+            if (sy(run.box.y1) < float(y0_) - 2 || sy(run.box.y0) > float(y1_) + 1 || sx(run.box.x0) > float(view_.width) + 1) continue;
+            if (!filling && sx(run.box.x1) < -2) continue;
             for (uint32_t v = run.first; v < run.last; ++v) f(v);
         }
     }
@@ -141,8 +144,20 @@ private:
         top_ = y1_, bottom_ = -1;
     }
 
-    void line(const float* e, uint32_t color) {
-        const float ax = sx(e[0]), ay = sy(e[1]), bx = sx(e[2]), by = sy(e[3]);
+    /// A disc with a darker rim.
+    void point(float x, float y, uint32_t color) {
+        const int d = pointDiameter(view_.scale), r = d / 2;
+        const int cx = int(std::floor(x)), cy = int(std::floor(y));
+        const float out = float(r) + 0.35f, in = out - 1;
+        const uint32_t rim = mix(color, 0xff000000, 128);
+        ++stamp_;
+        for (int j = std::max(-r, y0_ - cy); j <= std::min(r, y1_ - 1 - cy); ++j)
+            for (int i = std::max(-r, -cx); i <= std::min(r, view_.width - 1 - cx); ++i)
+                if (const float q = float(i * i + j * j); q <= out * out) put(cx + i, cy + j, d >= 7 && q > in * in ? rim : color);
+    }
+
+    void line(const float* e, uint32_t color, int right, int down) {
+        const float ax = sx(e[0]) + float(right), ay = sy(e[1]) + float(down), bx = sx(e[2]) + float(right), by = sy(e[3]) + float(down);
         const float w = float(view_.width);
         if (std::max(ay, by) < float(y0_) || std::min(ay, by) >= float(y1_) || std::max(ax, bx) < 0 || std::min(ax, bx) >= w) return;
         const int n = std::max(1, int(std::ceil(std::max(std::fabs(bx - ax), std::fabs(by - ay)))));
@@ -212,7 +227,7 @@ DrawStats drawOnCpu(const TilePlan& plan, const Scene& scene, const View& view, 
                     const Box& b = set.boxes[i];
                     if (b.x0 > view.right() || b.x1 < view.x || b.y0 > view.bottom() || b.y1 < view.y) continue;
                     const int from = std::max(0, int(std::floor((b.y0 - view.y) * view.scale)) / kBand);
-                    const int to = std::min(bands - 1, int(std::floor((b.y1 - view.y) * view.scale)) / kBand);
+                    const int to = std::min(bands - 1, int(std::floor((b.y1 - view.y) * view.scale) + (set.kind() == ShapeKind::Line)) / kBand);
                     for (int k = from; k <= to; ++k) perBand[size_t(k)].push_back(uint32_t(shapes.size()));
                     shapes.push_back({&set, i, set.simplified(i, view.scale), g.color, of256(scene.fillAlpha(g))});
                 }

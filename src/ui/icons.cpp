@@ -53,6 +53,20 @@ public:
                 break;
             case Icon::Rectangle: path.addRect(3.5, 6, 17, 12); break;
             case Icon::Ellipse: path.addEllipse(QRectF(3, 6, 18, 12)); break;
+            case Icon::Line:
+                path.moveTo(3.5, 17), path.lineTo(9.5, 7), path.lineTo(14.5, 15), path.lineTo(20.5, 6);
+                dots({{3.5, 17}, {9.5, 7}, {14.5, 15}, {20.5, 6}});
+                break;
+            case Icon::Point:
+                p->setBrush(color);
+                p->drawEllipse(QPointF(12, 12), 3, 3);
+                p->setBrush(Qt::NoBrush);
+                path.addEllipse(QPointF(12, 12), 8, 8);
+                break;
+            case Icon::Measure:
+                polygon({{2.5, 16.5}, {16.5, 2.5}, {21.5, 7.5}, {7.5, 21.5}});
+                for (const double t : {3.5, 7., 10.5}) path.moveTo(2.5 + t, 16.5 - t), path.lineTo(5 + t, 19 - t);
+                break;
             case Icon::Undo:
             case Icon::Redo:
                 if (which_ == Icon::Redo) p->translate(24, 0), p->scale(-1, 1);

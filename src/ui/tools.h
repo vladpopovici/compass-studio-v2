@@ -9,12 +9,15 @@
 
 namespace cs {
 
+/// A distance in level-0 px for people: µm or mm where the size of a pixel is known.
+QString lengthText(double pixels, std::optional<double> micronsPerPixel);
+
 /// The mouse on the slide: selecting, changing shapes, drawing new ones. Also draws the
 /// selection. Every tool leaves the wheel and the middle button to moving around.
 class Tools : public QObject, public Interactor {
     Q_OBJECT
 public:
-    enum class Tool { Select, Shape, Polygon, Freehand, Rectangle, Ellipse };
+    enum class Tool { Select, Shape, Polygon, Freehand, Rectangle, Ellipse, Line, Point, Measure };
 
     Tools(Canvas* canvas, AnnotationPanel* panel, Editor* editor, QObject* parent);
 
@@ -24,7 +27,7 @@ public:
     void clear();                              // the image was closed
 
     bool isDrawing() const { return !path_.empty(); }
-    void finish();      // closes the polygon being drawn
+    void finish();      // the polygon or line being drawn
     bool removeLast();  // its last vertex; false when nothing is being drawn
     void cancel();      // stops drawing, or else clears the selection
 
@@ -54,7 +57,9 @@ private:
     void removeVertex(const Grip& grip);
     void update();
     void setPath(std::vector<Point> path);
-    void create(std::vector<Point> ring);
+    void create(Geometry geometry);
+    bool byClicks() const { return tool_ == Tool::Polygon || tool_ == Tool::Line; }
+    void paintMeasure(QPainter& p, const View& view, double ratio) const;
 
     Canvas* canvas_;
     AnnotationPanel* panel_;
@@ -63,6 +68,7 @@ private:
     bool filled_ = true;
     std::vector<Point> path_;  // of the shape being drawn
     Point from_, cursor_;
+    std::optional<std::pair<Point, Point>> measured_;
     Grip hover_, held_;
     std::map<ObjectRef, Geometry> original_, working_;  // while objects are dragged
     bool changed_ = false, askFirst_ = false, dropClick_ = false;

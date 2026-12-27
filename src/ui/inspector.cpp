@@ -205,7 +205,7 @@ QWidget* Inspector::forOne(const Editor::Selected& s) {
     const bool polygon = o.geometry.type == Geometry::Type::Polygon, point = o.geometry.type == Geometry::Type::Point;
     field(tr("Id"), value(QString::number(o.id), "id"));
     field(tr("File"), value(layer.storeName));
-    field(tr("Layer"), value(layer.editable ? tr("%1 (editable)").arg(layer.name) : layer.name, "layer"));
+    field(tr("Layer"), value(layer.editable && !editor_->isOwn(layer.source) ? tr("%1 (editable)").arg(layer.name) : layer.name, "layer"));
     field(tr("Group"), groupBox({s.ref}, s.layer, s.group));
     field(tr("Type"), value(polygon ? tr("polygon") : point ? tr("point") : tr("line")));
     const Point c = o.geometry.bounds().centre();

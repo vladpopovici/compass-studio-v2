@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <string>
 
+#include "ui/annotation_actions.h"
 #include "ui/annotation_panel.h"
 #include "ui/canvas.h"
 #include "ui/display_panel.h"
@@ -51,7 +52,7 @@ private:
     void chooseImage();
     void chooseAnnotation();
     void warn(const QString& text);
-    void layerMenu(const QPoint& at);
+    std::filesystem::path databaseFolder() const;
     void say(const QString& text, bool error);
 
     const std::string device_;
@@ -63,6 +64,7 @@ private:
     Tools* tools_;
     EditBar* editBar_;
     Inspector* inspector_;
+    AnnotationActions* actions_;
     QDockWidget *dock_, *displayDock_, *inspectorDock_;
     QLabel* said_;  // over the slide
     QTimer sayFor_;

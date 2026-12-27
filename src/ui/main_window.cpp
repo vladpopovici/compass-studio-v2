@@ -39,6 +39,11 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     resize(1500, 950);
     setCentralWidget(canvas_);
 
+    actions_ = new AnnotationActions(panel_, editor_, [this]() -> AnnotationActions::Slide {
+        const auto* image = canvas_->image();
+        if (!image) return {};
+        return {toText(imagePath_.stem()), [this] { return databaseFolder(); }, {image->width(), image->height(), image->micronsPerPixel()}};
+    }, [this](const std::filesystem::path& path) { return openAnnotation(path); }, this);
     dock_->setObjectName("annotations");
     dock_->setWidget(panel_);
     addDockWidget(Qt::LeftDockWidgetArea, dock_);
@@ -54,7 +59,8 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     connect(tools_, &Tools::hint, this, [this](const QString& text) { say(text, false); });
     connect(display_, &DisplayPanel::changed, this, [this](const SceneStyle& s) { tools_->setFilled(s.fill); });
     panel_->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(panel_, &QWidget::customContextMenuRequested, this, &MainWindow::layerMenu);
+    connect(panel_, &QWidget::customContextMenuRequested, actions_, &AnnotationActions::contextMenu);
+    connect(actions_, &AnnotationActions::message, this, &MainWindow::say);
     said_->setObjectName("message");
     said_->setAttribute(Qt::WA_TransparentForMouseEvents);
     said_->setAutoFillBackground(true);
@@ -141,7 +147,9 @@ void MainWindow::buildMenus() {
     viewMenu->addAction(editBar_->toggleViewAction());
 
     auto* annotations = menuBar()->addMenu(tr("&Annotations"));
-    annotations->addAction(tr("&Show all"), this, [this] { panel_->showAll(true); });
+    actions_->fill(annotations);
+    annotations->addSeparator();
+    annotations->addAction(tr("Show all"), this, [this] { panel_->showAll(true); });
     annotations->addAction(tr("&Hide all"), QKeySequence("H"), this, [this] { panel_->showAll(false); });
 
     // Qt has no right-aligned menus: a second bar in the corner looks and works the same
@@ -155,16 +163,12 @@ void MainWindow::about() {
     AboutDialog(gpu ? tr("GPU: %1").arg(QString::fromStdString(device_)) : tr("CPU"), this).exec();
 }
 
-void MainWindow::layerMenu(const QPoint& at) {
-    const auto layer = panel_->layerAt(at);
-    if (!layer) return;
-    QMenu menu(this);
-    const int n = editor_->unsaved(layer->key);
-    menu.addAction(tr("Save edits"), this, [&] { editor_->saveLayer(layer->key); })->setEnabled(n > 0);
-    menu.addAction(tr("Discard edits…"), this, [&] { editBar_->discardLayer(layer->key); })->setEnabled(n > 0);
-    menu.addSeparator();
-    menu.addAction(tr("New layer…"), this, [&] { editBar_->newLayer(layer->key); });
-    menu.exec(panel_->viewport()->mapToGlobal(at));
+/// Offered for new databases: where those of this image are, if anything can be written there.
+std::filesystem::path MainWindow::databaseFolder() const {
+    const auto folder = annotationFolder();
+    if (QFileInfo(toText(folder)).isWritable()) return folder;
+    const QString last = QSettings().value("databaseFolder").toString();
+    return toPath(QFileInfo(last).isDir() ? last : QDir::homePath());
 }
 
 void MainWindow::say(const QString& text, bool error) {
@@ -200,6 +204,7 @@ bool MainWindow::openImage(const std::filesystem::path& path) {
     }
     imagePath_ = std::filesystem::absolute(path).lexically_normal();
     if (!imagePath_.has_filename()) imagePath_ = imagePath_.parent_path();
+    actions_->refresh();
     setWindowTitle(tr("%1 – Compass Studio").arg(toText(imagePath_.stem())));
     return true;
 }

@@ -54,15 +54,19 @@ AnnotationPanel::~AnnotationPanel() {
     workers_.waitForDone();
 }
 
-int AnnotationPanel::addStore(std::shared_ptr<const AnnotationStore> store, const QString& name) {
+int AnnotationPanel::addStore(std::shared_ptr<const AnnotationStore> store, const QString& name, bool own) {
     for (const auto& [key, s] : sources_)
         if (s.store->path() == store->path()) return -1;
     const QSignalBlocker quiet(this);
     auto* top = new QTreeWidgetItem(this, {tr("%1 (database)").arg(name)});
-    top->setToolTip(0, QString::fromStdString(store->path().string()));
+    const QString path = QString::fromStdString(store->path().string());
+    top->setToolTip(0, path + "\n" + (own ? tr("Made in Compass Studio: edits change this file.") : tr("From COMPASS: this file is never changed. Edits go to a copy of the layer, in a file of their own.")));
+    top->setText(1, own ? tr("editable") : tr("read-only"));
+    top->setForeground(1, palette().placeholderText());
+    top->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
     const int source = nextKey_++;
-    sources_[source] = {store, nullptr, name, top, {}};
-    for (const auto& l : store->layers()) addLayer(source, l, false);
+    sources_[source] = {store, own ? store : nullptr, name, own, top, {}};
+    for (const auto& l : store->layers()) addLayer(source, l, own);
     top->setExpanded(true);
     count(source);
     return source;
@@ -101,29 +105,80 @@ const std::shared_ptr<const AnnotationStore>& AnnotationPanel::storeOf(const Lay
     return layer.editable ? s.edits : s.store;
 }
 
+void AnnotationPanel::removeGroup(int key) {
+    const auto it = groups_.find(key);
+    std::erase(layers_.at(it->second.layer).groups, key);
+    delete it->second.item;
+    groups_.erase(it);
+}
+
+void AnnotationPanel::removeLayer(int key) {
+    for (const int g : std::vector<int>(layers_.at(key).groups)) removeGroup(g);
+    delete layers_.at(key).item;
+    layers_.erase(key);
+}
+
+void AnnotationPanel::removeStore(int source) {
+    {
+        const QSignalBlocker quiet(this);
+        std::vector<int> mine;
+        for (const auto& [key, l] : layers_)
+            if (l.source == source) mine.push_back(key);
+        for (const int key : mine) removeLayer(key);
+        delete sources_.at(source).item;
+        sources_.erase(source);
+    }
+    publish();
+}
+
 void AnnotationPanel::setEdits(int source, std::shared_ptr<const AnnotationStore> edits, const std::map<int64_t, int64_t>& copies) {
     {
         const QSignalBlocker quiet(this);
-        sources_.at(source).edits = edits;
+        auto& s = sources_.at(source);
+        s.edits = edits;
+        if (s.own) s.store = edits;
+        std::vector<int> gone;
+        for (const auto& [key, l] : layers_)
+            if (l.source == source && l.editable && std::none_of(edits->layers().begin(), edits->layers().end(), [&, id = l.id](const auto& e) { return e.id == id; }))
+                gone.push_back(key);
+        for (const int key : gone) {
+            const int64_t original = layers_.at(key).original;
+            removeLayer(key);
+            for (const auto& l : s.store->layers())  // without its copy the layer shows again
+                if (!s.own && l.id == original) addLayer(source, l, false);
+        }
         for (const auto& from : edits->layers()) {
             LayerEntry* mine = nullptr;
             int key = -1;
             for (auto& [k, l] : layers_) {
                 if (l.source != source) continue;
                 const auto copy = copies.find(l.original);
-                if ((l.editable && l.id == from.id) || (copy != copies.end() && copy->second == from.id)) mine = &l, key = k;
+                if ((l.editable && l.id == from.id) || (!l.editable && copy != copies.end() && copy->second == from.id)) mine = &l, key = k;
             }
             if (!mine) {
                 addLayer(source, from, true);
                 continue;
             }
-            // the same objects under other group numbers: what is loaded stays
+            const bool became = !mine->editable;
             mine->editable = true, mine->id = from.id, mine->name = QString::fromStdString(from.name);
             mine->item->setText(0, mine->name);
+            // a fresh copy has the same objects under other group numbers: what is loaded stays
+            const auto matches = [&](int k, const AnnotationStore::Group& g) {
+                return became ? groups_.at(k).name == QString::fromStdString(g.name) : groups_.at(k).id == g.id;
+            };
+            std::vector<int> left;
+            for (const int k : mine->groups)
+                if (std::none_of(from.groups.begin(), from.groups.end(), [&](const auto& g) { return matches(k, g); })) left.push_back(k);
+            for (const int k : left) removeGroup(k);
             for (const auto& g : from.groups) {
-                const auto same = std::find_if(mine->groups.begin(), mine->groups.end(), [&](int k) { return groups_.at(k).name == QString::fromStdString(g.name); });
-                if (same == mine->groups.end()) addGroup(key, g);
-                else groups_.at(*same).id = g.id;
+                const auto same = std::find_if(mine->groups.begin(), mine->groups.end(), [&](int k) { return matches(k, g); });
+                if (same == mine->groups.end()) {
+                    addGroup(key, g);
+                    continue;
+                }
+                auto& entry = groups_.at(*same);
+                entry.id = g.id, entry.name = QString::fromStdString(g.name);
+                entry.item->setText(0, entry.name);
             }
         }
     }
@@ -137,7 +192,8 @@ void AnnotationPanel::count(int source) {
     workers_.start([this, source, store = s.store, edits = s.edits, number = ++s.counting] {
         std::map<int64_t, int64_t> counts[2];
         try {
-            for (const auto& [id, n] : store->countObjects()) counts[0][id] = n;
+            if (store != edits)
+                for (const auto& [id, n] : store->countObjects()) counts[0][id] = n;
             if (edits)
                 for (const auto& [id, n] : edits->countObjects()) counts[1][id] = n;
         } catch (const std::exception& e) {
@@ -179,7 +235,7 @@ void AnnotationPanel::showCount(const GroupEntry& g) {
 void AnnotationPanel::setUnsaved(int layer, int edits) {
     const QSignalBlocker quiet(this);
     auto& l = layers_.at(layer);
-    l.item->setText(0, edits ? tr("%1 (editable)").arg(l.name) : l.name);
+    l.item->setText(0, edits && !sources_.at(l.source).own ? tr("%1 (editable)").arg(l.name) : l.name);
     l.item->setText(1, edits ? tr("%n edit(s)", nullptr, edits) : QString());
     l.item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
     l.item->setForeground(1, palette().color(QPalette::Accent));
@@ -190,7 +246,7 @@ std::optional<AnnotationPanel::Layer> AnnotationPanel::layer(int key) const {
     const auto it = layers_.find(key);
     if (it == layers_.end()) return {};
     const auto& l = it->second;
-    Layer out{key, l.source, l.id, l.name, sources_.at(l.source).name, l.editable, 0, {}};
+    Layer out{key, l.source, l.id, l.name, sources_.at(l.source).name, l.editable, l.editable && l.original >= 0, 0, {}};
     for (const int k : l.groups) {
         const auto& g = groups_.at(k);
         out.groups.push_back({k, g.id, g.name, g.color});
@@ -199,15 +255,29 @@ std::optional<AnnotationPanel::Layer> AnnotationPanel::layer(int key) const {
     return out;
 }
 
-std::vector<std::pair<int, QString>> AnnotationPanel::stores() const {
-    std::vector<std::pair<int, QString>> out;
-    for (const auto& [key, s] : sources_) out.emplace_back(key, s.name);
+std::vector<AnnotationPanel::Store> AnnotationPanel::stores() const {
+    std::vector<Store> out;
+    for (const auto& [key, s] : sources_) out.push_back({key, s.name, s.own});
     return out;
+}
+
+int AnnotationPanel::storeOf(const QTreeWidgetItem* item) const {
+    while (item && item->parent()) item = item->parent();
+    for (const auto& [key, s] : sources_)
+        if (item && s.item == item) return key;
+    return -1;
+}
+
+int AnnotationPanel::groupAt(const QPoint& pos) const {
+    const auto* item = itemAt(pos);
+    const QVariant key = item ? item->data(0, kKey) : QVariant();
+    return key.isValid() ? key.toInt() : -1;
 }
 
 std::vector<AnnotationPanel::Layer> AnnotationPanel::layers() const {
     std::vector<Layer> out;
     for (const auto& [key, l] : layers_) out.push_back(*layer(key));
+    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.source < b.source; });
     return out;
 }
 
@@ -278,29 +348,39 @@ void AnnotationPanel::setLifted(std::set<ObjectRef> objects) {
 /// Brings `hidden` and `edited` up to date.
 void AnnotationPanel::overlay(GroupEntry& g) {
     const auto& l = layers_.at(g.layer);
-    if (!g.polygons || !l.editable) return;
+    if (!g.loaded() || !l.editable) return;
     const auto& s = sources_.at(l.source);
     std::vector<int64_t> ids;
     for (const auto& [id, o] : s.changed) ids.push_back(id);
     for (const auto& r : lifted_)
         if (r.source == l.source && !s.changed.contains(r.id)) ids.push_back(r.id);
-    std::unordered_set<int64_t> wanted;
-    int64_t least = std::numeric_limits<int64_t>::max(), most = -1;
-    for (const int64_t id : ids)
-        if (!g.place.contains(id)) wanted.insert(id), g.place[id] = -1, least = std::min(least, id), most = std::max(most, id);
-    if (!wanted.empty())
-        for (uint32_t i = 0; i < g.polygons->size(); ++i)
-            if (const int64_t id = g.polygons->ids[i]; id >= least && id <= most && wanted.contains(id)) g.place[id] = i;
-    std::vector<uint32_t> hidden;
-    for (const int64_t id : ids)
-        if (const int64_t at = g.place.at(id); at >= 0) hidden.push_back(uint32_t(at));
-    std::sort(hidden.begin(), hidden.end());
-    g.hidden = hidden.empty() ? nullptr : std::make_shared<const std::vector<uint32_t>>(std::move(hidden));
+    for (auto& part : g.parts) {
+        std::unordered_set<int64_t> wanted;
+        int64_t least = std::numeric_limits<int64_t>::max(), most = -1;
+        for (const int64_t id : ids)
+            if (!part.place.contains(id)) wanted.insert(id), part.place[id] = -1, least = std::min(least, id), most = std::max(most, id);
+        if (!wanted.empty())
+            for (uint32_t i = 0; i < part.set->size(); ++i)
+                if (const int64_t id = part.set->ids[i]; id >= least && id <= most && wanted.contains(id)) part.place[id] = i;
+        std::vector<uint32_t> hidden;
+        for (const int64_t id : ids)
+            if (const int64_t at = part.place.at(id); at >= 0) hidden.push_back(uint32_t(at));
+        std::sort(hidden.begin(), hidden.end());
+        part.hidden = hidden.empty() ? nullptr : std::make_shared<const std::vector<uint32_t>>(std::move(hidden));
+    }
 
-    std::vector<PolygonBatch> batch(1);
+    std::array<std::vector<PolygonBatch>, 3> batches;
+    for (auto& b : batches) b.resize(1);
     for (const auto& [id, o] : s.changed) {
-        if (!o || o->group != g.id || o->geometry.type != Geometry::Type::Polygon || lifted_.contains({l.source, id})) continue;
-        auto& b = batch[0];
+        if (!o || o->group != g.id || lifted_.contains({l.source, id})) continue;
+        const auto type = o->geometry.type;
+        const auto kind = type == Geometry::Type::Polygon ? ShapeKind::Polygon : type == Geometry::Type::Line ? ShapeKind::Line : ShapeKind::Point;
+        auto& b = batches[size_t(kind)][0];
+        if (kind == ShapeKind::Point) {
+            const auto& p = o->geometry.parts[0][0];
+            if (o->type == 1) b.add(id, float(p.x), float(p.y));  // not a circle
+            continue;
+        }
         for (const auto& ring : o->geometry.parts) {
             for (const auto& p : ring) b.rings.xy.insert(b.rings.xy.end(), {float(p.x), float(p.y)});
             b.rings.ringStart.push_back(b.rings.vertices());
@@ -309,35 +389,41 @@ void AnnotationPanel::overlay(GroupEntry& g) {
         b.ids.push_back(id), b.boxes.push_back({float(box.x0), float(box.y0), float(box.x1), float(box.y1)});
         b.firstRing.push_back(b.rings.rings());
     }
-    g.edited = batch[0].ids.empty() ? nullptr : std::make_shared<const PolygonSet>(std::move(batch));
+    for (size_t k = 0; k < g.parts.size(); ++k)
+        g.parts[k].edited = batches[k][0].ids.empty() ? nullptr : std::make_shared<const PolygonSet>(std::move(batches[k]), ShapeKind(k));
 }
 
 std::optional<ObjectRef> AnnotationPanel::pick(Point at, double radius, bool filled) const {
-    std::optional<ObjectRef> around, near;
+    std::optional<ObjectRef> around, near[3];  // by ShapeKind
     float smallest = std::numeric_limits<float>::infinity();
-    double nearest = radius;
+    double nearest[3] = {radius, radius, radius};
     for (const auto& [key, g] : groups_) {
-        if (!g.polygons || g.item->checkState(0) != Qt::Checked) continue;
-        for (const auto& layer : {GroupLayer{g.polygons, 0, 0, g.hidden}, GroupLayer{g.edited, 0, 0, nullptr}}) {
-            if (!layer.polygons) continue;
-            const PolygonSet& set = *layer.polygons;
-            const auto reached = [&](const cs::Box& b) { return at.x >= b.x0 - radius && at.x <= b.x1 + radius && at.y >= b.y0 - radius && at.y <= b.y1 + radius; };
-            for (const auto& c : set.chunks) {
-                if (!reached(c.box)) continue;
-                layer.forRuns(c.first, c.first + c.count, [&](uint32_t from, uint32_t to) {
-                    for (uint32_t i = from; i < to; ++i) {
-                        if (!reached(set.boxes[i])) continue;
-                        const auto [in, distance] = measure(set, i, at);
-                        const ObjectRef ref{layers_.at(g.layer).source, set.ids[i]};
-                        // of equal ones the last drawn, which is on top
-                        if (filled && in && set.areas[i] <= smallest) smallest = set.areas[i], around = ref;
-                        if (distance <= nearest) nearest = distance, near = ref;
-                    }
-                });
+        if (!g.loaded() || g.item->checkState(0) != Qt::Checked) continue;
+        for (size_t kind = 0; kind < g.parts.size(); ++kind)
+            for (const auto& layer : {GroupLayer{g.parts[kind].set, 0, 0, g.parts[kind].hidden}, GroupLayer{g.parts[kind].edited, 0, 0, nullptr}}) {
+                if (!layer.polygons) continue;
+                const PolygonSet& set = *layer.polygons;
+                const auto reached = [&](const cs::Box& b) { return at.x >= b.x0 - radius && at.x <= b.x1 + radius && at.y >= b.y0 - radius && at.y <= b.y1 + radius; };
+                for (const auto& c : set.chunks) {
+                    if (!reached(c.box)) continue;
+                    layer.forRuns(c.first, c.first + c.count, [&](uint32_t from, uint32_t to) {
+                        for (uint32_t i = from; i < to; ++i) {
+                            if (!reached(set.boxes[i])) continue;
+                            const ObjectRef ref{layers_.at(g.layer).source, set.ids[i]};
+                            const auto [in, distance] = kind == size_t(ShapeKind::Point) ? std::pair(false, std::hypot(set.rings.xy[2 * i] - at.x, set.rings.xy[2 * i + 1] - at.y))
+                                                                                         : measure(set, i, at);
+                            // of equal ones the last drawn, which is on top
+                            if (kind == size_t(ShapeKind::Polygon) && filled && in && set.areas[i] <= smallest) smallest = set.areas[i], around = ref;
+                            if (distance <= nearest[kind]) nearest[kind] = distance, near[kind] = ref;
+                        }
+                    });
+                }
             }
-        }
     }
-    return around ? around : near;
+    // points and lines are drawn over polygons
+    for (const auto kind : {ShapeKind::Point, ShapeKind::Line})
+        if (near[size_t(kind)]) return near[size_t(kind)];
+    return around ? around : near[size_t(ShapeKind::Polygon)];
 }
 
 void AnnotationPanel::load(int key) {
@@ -345,19 +431,19 @@ void AnnotationPanel::load(int key) {
     if (g.requested) return;
     g.requested = true;
     workers_.start([this, key, store = storeOf(layers_.at(g.layer)), id = g.id] {
-        PolygonSetPtr set;
+        GroupObjects read;
         QString error;
         try {
-            set = store->loadPolygons(id);
-            if (forGpu_) set->triangles();
+            read = store->load(id);
+            if (forGpu_) read.polygons->triangles();
         } catch (const std::exception& e) {
             error = QString::fromUtf8(e.what());
         }
-        QMetaObject::invokeMethod(this, [this, key, set, error] {
+        QMetaObject::invokeMethod(this, [this, key, read, error] {
             const auto it = groups_.find(key);
             if (it == groups_.end()) return;  // closed meanwhile
-            it->second.polygons = set;
-            if (!set) {
+            it->second.parts[0].set = read.polygons, it->second.parts[1].set = read.lines, it->second.parts[2].set = read.points;
+            if (!read.polygons) {
                 it->second.requested = false;
                 emit message(error);
             } else {
@@ -371,10 +457,11 @@ void AnnotationPanel::load(int key) {
 
 void AnnotationPanel::prepare(int key) {
     GroupEntry& g = groups_.at(key);
-    if (!g.polygons || g.polygons->hasTriangles() || g.preparing) return;
+    const auto& polygons = g.parts[0].set;
+    if (!polygons || polygons->hasTriangles() || g.preparing) return;
     g.preparing = true;
     // groups shown come first
-    workers_.start([this, key, set = g.polygons] {
+    workers_.start([this, key, set = polygons] {
         if (forGpu_) set->triangles();
         QMetaObject::invokeMethod(this, [this, key] {
             const auto it = groups_.find(key);
@@ -401,19 +488,21 @@ void AnnotationPanel::setDrawnByGpu(bool on) {
 
 bool AnnotationPanel::busy() const {
     return std::any_of(groups_.begin(), groups_.end(), [](const auto& e) {
-        return (e.second.requested && !e.second.polygons) || e.second.preparing;
+        return (e.second.requested && !e.second.loaded()) || e.second.preparing;
     });
 }
 
 void AnnotationPanel::publish() {
     std::vector<GroupLayer> out;
     bool allReady = true;
-    for (const auto& [key, g] : groups_)
-        if (g.polygons && g.item->checkState(0) == Qt::Checked) {
-            const bool ready = g.polygons->hasTriangles();
+    for (size_t kind = 0; kind < 3; ++kind)  // points and lines over all polygons
+        for (const auto& [key, g] : groups_) {
+            const auto& part = g.parts[kind];
+            if (!part.set || g.item->checkState(0) != Qt::Checked) continue;
+            const bool ready = part.set->hasTriangles();
             allReady &= ready;
-            if (ready || !drawnByGpu_) out.push_back({g.polygons, g.color.rgb(), 0.3f, g.hidden});
-            if (g.edited) out.push_back({g.edited, g.color.rgb(), 0.3f, nullptr});  // few, so nothing to prepare
+            if (part.set->size() && (ready || !drawnByGpu_)) out.push_back({part.set, g.color.rgb(), 0.3f, part.hidden});
+            if (part.edited) out.push_back({part.edited, g.color.rgb(), 0.3f, nullptr});  // few, so nothing to prepare
         }
     emit groupsChanged(std::move(out));
     if (!announced_ && allReady) {

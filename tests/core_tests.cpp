@@ -8,10 +8,13 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+#include <fstream>
+#include <functional>
 
 #include <QJsonDocument>
 
 #include "annot/annotation_store.h"
+#include "annot/geojson.h"
 #include "annot/sidecar.h"
 #include "core/parallel.h"
 #include "render/cpu_renderer.h"
@@ -214,9 +217,9 @@ void storeIsReadWithoutChangingIt() {
     CHECK(store.imageWidth() == 1000 && store.imageHeight() == 500);
     const auto counts = store.countObjects();
     CHECK(counts.size() == 2 && counts[0].second == n * 9 / 10 && counts[1].second == n / 10);
-    const auto a = store.loadPolygons(1), b = store.loadPolygons(2);
+    const auto a = store.load(1).polygons, b = store.load(2).polygons;
     CHECK(a->size() == n * 9 / 10 && b->size() == n / 10);
-    CHECK(store.loadPolygons(99)->size() == 0);
+    CHECK(store.load(99).polygons->size() == 0);
     int64_t sum = 0;
     for (const auto* s : {a.get(), b.get()})
         for (uint32_t i = 0; i < s->size(); ++i) sum += s->ids[i], CHECK(s->boxes[i].x0 == float(s->ids[i] - 1));
@@ -294,7 +297,7 @@ void editsGoToTheSidecar() {
     const cs::AnnotationStore view(s.path());
     CHECK(view.layers().size() == 1 && view.layers()[0].name == "cells" && view.layers()[0].groups.size() == 2);
     const int64_t a = view.layers()[0].groups[0].id, b = view.layers()[0].groups[1].id;
-    CHECK(view.loadPolygons(a)->size() == 2 && view.loadPolygons(b)->size() == 1 && !s.object(8));
+    CHECK(view.load(a).polygons->size() == 2 && view.load(b).polygons->size() == 1 && !s.object(8));
     CHECK(s.object(5)->values.at("size") == 2.5 && std::isnan(s.object(5)->values.at("odd")));
 
     const auto json = [](const char* text) { return QJsonDocument::fromJson(text).object(); };
@@ -306,7 +309,7 @@ void editsGoToTheSidecar() {
                                QJsonObject{{"op", "delete"}, {"object_id", 5}}, QJsonObject{{"op", "delete"}, {"object_id", 6}}}, "me");
     CHECK(done.created == std::vector<int64_t>{cs::Sidecar::kNewIds});
     CHECK(!s.object(5) && !s.object(6) && s.object(done.created[0])->values.at("new") == 1 && s.object(done.created[0])->group == b);
-    CHECK(view.loadPolygons(b)->size() == 2 && s.unsaved(layer) == std::set<int64_t>{2});
+    CHECK(view.load(b).polygons->size() == 2 && s.unsaved(layer) == std::set<int64_t>{2});
     // the inverse, once stored, restores everything
     s.apply(s.entry(2)->inverse, "me:undo:2");
     CHECK(!s.object(done.created[0]) && s.object(5)->group == a && s.object(5)->geometry == polygon({box(0, 0, 10, 10)}));
@@ -349,9 +352,159 @@ void editsGoToTheSidecar() {
     std::filesystem::remove_all(folder);
 }
 
+void linesAndPointsAreDrawn() {
+    cs::PolygonBatch lines, points;
+    lines.rings.xy = {10, 10, 50, 10, 50, 40}, lines.rings.ringStart = {0, 3}, lines.firstRing = {0, 1};
+    lines.ids = {1}, lines.boxes = {{10, 10, 50, 40}};
+    points.add(2, 100, 30), points.add(3, 100, 30), points.add(4, 140, 30);
+    const auto set = [](cs::PolygonBatch b, cs::ShapeKind kind) {
+        std::vector<cs::PolygonBatch> all;
+        all.push_back(std::move(b));
+        return std::make_shared<const cs::PolygonSet>(std::move(all), kind);
+    };
+    cs::Scene scene;
+    scene.style.background = 0xff000000;
+    scene.groups = {{set(lines, cs::ShapeKind::Line), 0xffff0000}, {set(points, cs::ShapeKind::Point), 0xff00ff00}};
+    const auto px = render(scene, {0, 0, 1, 160, 64});
+    const auto at = [&](int x, int y) { return px[size_t(y) * 160 + x]; };
+    CHECK(at(30, 10) == 0xffff0000 && at(30, 11) == 0xffff0000 && at(30, 12) == 0xff000000);  // two wide
+    CHECK(at(30, 25) == 0xff000000 && at(35, 30) == 0xff000000);  // neither closed nor filled
+    CHECK(at(100, 30) == 0xff00ff00 && at(103, 30) == 0xff00ff00 && at(106, 30) == 0xff000000 && at(140, 30) == 0xff00ff00);
+    // across the bands of the renderer the same picture as shifted by any amount
+    const auto moved = render(scene, {0, -5, 1, 160, 64});
+    for (int y = 0; y < 59; ++y)
+        for (int x = 0; x < 160; ++x) CHECK(moved[size_t(y + 5) * 160 + x] == at(x, y));
+    // half transparent, each pixel is covered once
+    scene.style.annotationOpacity = 0.5f;
+    for (const uint32_t c : render(scene, {0, 0, 1, 90, 64})) CHECK(c == 0xff000000 || c == 0xff7f0000);
+    // far out they are marks: two points in a pixel are still points
+    const auto far = render(scene, {0, 0, 1. / 32, 8, 8});
+    CHECK(far[0 * 8 + 3] == 0xff7f8000 || far[0 * 8 + 3] == 0xff007f00);
+}
+
+std::string refusal(const std::function<void()>& f) {
+    try {
+        f();
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return {};
+}
+
+void databasesAreMadeAndEditedDirectly() {
+    const auto folder = std::filesystem::temp_directory_path() / ("compass-studio-own-" + std::to_string(getpid()));
+    std::filesystem::create_directories(folder);
+    const auto path = folder / "s.mine.ann.sqlite";
+    cs::Sidecar::create(path, "mine", {1000, 500, 0.25});
+    CHECK(cs::Sidecar::isOwn(path) && !refusal([&] { cs::Sidecar::create(path, "mine", {}); }).empty());
+    cs::Sidecar s(path);
+    const cs::Geometry point{cs::Geometry::Type::Point, {{{5, 6}}}}, line{cs::Geometry::Type::Line, {{{0, 0}, {10, 0}, {10, 20}}}};
+    const auto square = polygon({box(0, 0, 10, 10)});
+    const int64_t layer = s.createLayer("l", {"a", "b"}, {{0, point, "p", {{"size", 2}}}, {1, line, {}, {}}, {1, square, {}, {{"odd", NAN}}}});
+    const cs::AnnotationStore view(path);
+    CHECK(view.imageWidth() == 1000 && view.layers().size() == 1);
+    const int64_t a = view.layers()[0].groups[0].id, b = view.layers()[0].groups[1].id;
+    const auto inA = view.load(a), inB = view.load(b);
+    CHECK(inA.points->size() == 1 && inA.polygons->size() == 0 && inB.lines->size() == 1 && inB.polygons->size() == 1 && inB.points->size() == 0);
+    CHECK(inA.points->ids[0] == 0 && s.object(0)->values.at("size") == 2 && s.object(0)->name == "p");  // numbered as COMPASS does
+    CHECK(s.unsaved(layer).empty());
+
+    const int64_t c = s.createGroup(layer, "c");
+    s.renameGroup(c, "d"), s.renameLayer(layer, "cells");
+    CHECK(!refusal([&] { s.renameGroup(c, "a"); }).empty() && !refusal([&] { s.createGroup(layer, "a"); }).empty());
+    const auto made = s.apply({QJsonObject{{"op", "create"}, {"group_id", qint64(c)}, {"geometry", cs::toJson(line)}}}, "me").created.at(0);
+    CHECK(made == 3 && s.unsaved(layer).size() == 1);
+
+    // a copy of everything; its source is not touched
+    const auto copy = folder / "s.copy.ann.sqlite";
+    cs::Sidecar::saveAs(copy, "copy", path, {});
+    CHECK(!std::filesystem::exists(copy.string() + ".partial") && !refusal([&] { cs::Sidecar::saveAs(copy, "copy", path, {}); }).empty());
+    {
+        cs::Sidecar t(copy);
+        const cs::AnnotationStore now(copy);
+        CHECK(now.layers().size() == 1 && now.layers()[0].name == "cells" && now.layers()[0].groups.size() == 3 && now.imageHeight() == 500);
+        CHECK(t.object(0)->values.at("size") == 2 && std::isnan(t.object(2)->values.at("odd")) && t.object(made)->geometry == line);
+        CHECK(t.unsaved(now.layers()[0].id).empty());
+        t.removeGroup(now.layers()[0].groups[1].id);
+        CHECK(!t.object(1) && !t.object(2) && t.object(0) && cs::AnnotationStore(copy).layers()[0].groups.size() == 2);
+        t.removeLayer(now.layers()[0].id);
+        CHECK(!t.object(0) && cs::AnnotationStore(copy).layers().empty());
+    }
+    CHECK(s.object(1) && s.object(2));
+    std::atomic<bool> cancel = true;
+    CHECK(refusal([&] { cs::Sidecar::saveAs(folder / "s.no.ann.sqlite", "no", path, {}, &cancel); }) == "cancelled");
+    CHECK(!std::filesystem::exists(folder / "s.no.ann.sqlite") && !std::filesystem::exists(folder / "s.no.ann.sqlite.partial"));
+
+    // a store with a curation file: the copied layer as edited, the new layer, one number each
+    const auto store = folder / "s.store.ann.sqlite";
+    {
+        cs::Sidecar::create(store, "store", {});
+        cs::Sidecar t(store);
+        t.createLayer("one", {"x"}, {{0, square, {}, {{"size", 1}}}, {0, square, {}, {}}});
+        t.createLayer("two", {"y"}, {{0, point, {}, {{"size", 7}}}});
+    }
+    sqlite3* db = nullptr;
+    sqlite3_open(store.c_str(), &db);
+    sqlite3_exec(db, "DELETE FROM meta WHERE key LIKE 'cs%'; PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    CHECK(!cs::Sidecar::isOwn(store) && !refusal([&] { cs::Sidecar no(store); }).empty());
+    {
+        cs::Sidecar edits(cs::Sidecar::defaultPath(store), store);
+        const int64_t own = edits.createLayer("new", {"n"}, {{0, line, {}, {{"extra", 3}}}});  // its attribute takes number 1
+        const int64_t fork = edits.fork(1);
+        edits.apply({QJsonObject{{"op", "delete"}, {"object_id", 0}}}, "me");
+        CHECK(own < fork && edits.object(1) && !edits.object(0));
+        cs::Sidecar::saveAs(folder / "s.all.ann.sqlite", "all", store, edits.path());
+    }
+    const cs::AnnotationStore all(folder / "s.all.ann.sqlite");
+    CHECK(all.layers().size() == 3 && all.layers()[0].name == "one" && all.layers()[1].name == "two" && all.layers()[2].name == "new");
+    CHECK(!all.object(0) && all.object(1)->geometry == square && all.object(2)->values.at("size") == 7);
+    CHECK(all.object(3) && all.object(3)->geometry == line && all.object(3)->values.at("extra") == 3);
+    std::filesystem::remove_all(folder);
+}
+
+void geoJsonGoesOutAndIn() {
+    const auto folder = std::filesystem::temp_directory_path() / ("compass-studio-geojson-" + std::to_string(getpid()));
+    std::filesystem::create_directories(folder);
+    const auto path = folder / "s.x.ann.sqlite", file = folder / "x.geojson";
+    cs::Sidecar::create(path, "x", {});
+    cs::Sidecar s(path);
+    const cs::Geometry point{cs::Geometry::Type::Point, {{{5.5, 6}}}}, line{cs::Geometry::Type::Line, {{{0, 0}, {10, 0}, {10, 20}}}};
+    const auto holed = polygon({box(0, 0, 10, 10), box(2, 2, 4, 4)});
+    s.createLayer("l", {"a", "b, \"c\""}, {{0, point, "p", {{"size", 2.5}, {"odd", NAN}}}, {1, line, {}, {}}, {1, holed, {}, {}}});
+    const cs::AnnotationStore view(path);
+    const auto& g = view.layers()[0].groups;
+    CHECK(cs::writeGeoJson(file, {{path, {g[0].id, g[1].id}, {{g[0].id, 0xff102030}}}}) == 3);
+    const auto back = cs::readGeoJson(file);
+    CHECK(back.groups == (std::vector<std::string>{"a", "b, \"c\""}) && back.objects.size() == 3 && back.refused == 0);
+    CHECK(back.objects[0].name == "p" && back.objects[0].geometry == point && back.objects[0].values == (std::map<std::string, double>{{"size", 2.5}}));
+    CHECK(back.objects[1].geometry == line && back.objects[1].group == 1 && !back.objects[1].name);
+    CHECK(std::abs(back.objects[2].geometry.area() - 96) < 1e-9);
+    std::atomic<bool> cancel = true;
+    CHECK(!refusal([&] { cs::readGeoJson(file, &cancel); }).empty());
+
+    const auto read = [&](const char* text) {
+        std::ofstream(file) << text;
+        return cs::readGeoJson(file);
+    };
+    // as QuPath has written it over the years: colorRGB, a list of measurements, multi-geometries, no class
+    const auto old = read(R"([{"type":"Feature","id":"x","geometry":{"type":"MultiPolygon","coordinates":[[[[0,0],[4,0],[4,4],[0,4],[0,0]]],[[[9,9],[12,9],[12,12],[9,9]]]]},
+        "properties":{"objectType":"annotation","classification":{"names":["Tumor","Positive"],"color":[1,2,3]},"measurements":[{"name":"Area","value":3},{"name":"bad","value":"NaN"}]}},
+        {"type":"Feature","geometry":{"type":"MultiPoint","coordinates":[[1,2],[3,4]]},"properties":{}},
+        {"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[1,1]]]},"properties":{}},
+        {"type":"Feature","geometry":null}])");
+    CHECK(old.groups == (std::vector<std::string>{"Tumor: Positive", "Unclassified"}) && old.objects.size() == 4 && old.refused == 2 && !old.why.empty());
+    CHECK(old.objects[1].values == (std::map<std::string, double>{{"Area", 3}}) && old.objects[3].group == 1);
+    CHECK(!refusal([&] { read("{\"type\":"); }).empty() && !refusal([&] { read("{\"type\":\"Topology\"}"); }).empty());
+    std::filesystem::remove_all(folder);
+}
+
 }  // namespace
 
 int main() {
+    geoJsonGoesOutAndIn();
+    linesAndPointsAreDrawn();
+    databasesAreMadeAndEditedDirectly();
     polygonsAreSortedIntoChunks();
     fillsHolesAndEdges();
     opacityFadesImageAndAnnotations();

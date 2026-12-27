@@ -46,6 +46,9 @@ public:
     Query& text(const std::optional<std::string>& v) { return v ? text(*v) : check(sqlite3_bind_null(stmt_, ++bound_)); }
     Query& blob(std::span<const uint8_t> v) { return check(sqlite3_bind_blob(stmt_, ++bound_, v.data(), int(v.size()), SQLITE_TRANSIENT)); }
 
+    /// To run it again with other parameters.
+    Query& reset() { return sqlite3_reset(stmt_), bound_ = 0, *this; }
+
     bool next();
     void run() {
         while (next()) {}
