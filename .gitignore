@@ -1,0 +1,8 @@
+build*/
+data/
+*.user
+.idea/
+.vscode/
+.cache/
+.claude/
+CLAUDE.md

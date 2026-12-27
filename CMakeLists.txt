@@ -1,0 +1,62 @@
+cmake_minimum_required(VERSION 3.25)
+project(compass-studio VERSION 2.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Test)
+find_package(SQLite3 REQUIRED)
+find_package(Threads REQUIRED)
+set(SQLITE_TARGET SQLite::SQLite3)
+if(TARGET SQLite3::SQLite3)  # the name since CMake 4.3
+  set(SQLITE_TARGET SQLite3::SQLite3)
+endif()
+
+include(FetchContent)
+# Reads the Blosc-compressed chunks of the image store; bundles zstd and LZ4.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)  # c-blosc 1.21.6 asks for an older CMake
+set(BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
+set(BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(BLOSC_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(blosc GIT_REPOSITORY https://github.com/Blosc/c-blosc GIT_TAG v1.21.6 GIT_SHALLOW ON
+                     EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(blosc)
+# Header-only triangulation, used by the GPU renderer for polygon fills.
+FetchContent_Declare(earcut GIT_REPOSITORY https://github.com/mapbox/earcut.hpp GIT_TAG v2.2.4 GIT_SHALLOW ON
+                     SOURCE_SUBDIR none)
+FetchContent_MakeAvailable(earcut)
+
+add_library(compass_studio_core STATIC
+  src/core/parallel.cpp
+  src/image/zarr_pyramid.cpp src/image/tile_cache.cpp
+  src/annot/polygon_set.cpp src/annot/annotation_store.cpp
+  src/render/tile_plan.cpp src/render/marks.cpp src/render/cpu_renderer.cpp src/render/gpu_renderer.cpp)
+target_include_directories(compass_studio_core PUBLIC src
+  PRIVATE ${blosc_SOURCE_DIR}/blosc ${earcut_SOURCE_DIR}/include)
+target_link_libraries(compass_studio_core PUBLIC Qt6::Core Qt6::Gui Qt6::OpenGL Threads::Threads
+  PRIVATE blosc_static ${SQLITE_TARGET})
+target_compile_options(compass_studio_core PRIVATE -Wall -Wextra)
+
+add_executable(compass-studio-v2
+  src/app/main.cpp src/app/bench.cpp
+  src/ui/canvas.cpp src/ui/annotation_panel.cpp src/ui/image_dialog.cpp src/ui/main_window.cpp)
+target_link_libraries(compass-studio-v2 PRIVATE compass_studio_core Qt6::Widgets Qt6::OpenGLWidgets)
+target_compile_options(compass-studio-v2 PRIVATE -Wall -Wextra)
+
+enable_testing()
+add_executable(core_tests tests/core_tests.cpp)
+target_link_libraries(core_tests PRIVATE compass_studio_core ${SQLITE_TARGET})
+add_test(NAME core_tests COMMAND core_tests)
+add_executable(ui_tests tests/ui_tests.cpp src/ui/image_dialog.cpp)
+target_include_directories(ui_tests PRIVATE src)
+target_link_libraries(ui_tests PRIVATE Qt6::Widgets Qt6::Test)
+add_test(NAME ui_tests COMMAND ui_tests)
+set_tests_properties(ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
