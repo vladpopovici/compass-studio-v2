@@ -82,6 +82,7 @@ public:
         std::vector<uint32_t> skipped;  // polygons over kMaxTriangulated
     };
     const Triangles& triangles() const;
+    bool hasTriangles() const;
 
     std::vector<Chunk> chunks;
     std::vector<int64_t> ids;

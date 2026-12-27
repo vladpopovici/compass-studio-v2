@@ -12,4 +12,8 @@ void setParallelThreads(int n);
 /// Calls from several threads take turns. The body must not throw or nest.
 void parallelFor(int count, const std::function<void(int)>& body);
 
+/// The same on threads of its own, at most half the cores, so that drawing never
+/// waits for it. For background work.
+void parallelForInBackground(int count, const std::function<void(int)>& body);
+
 }  // namespace cs

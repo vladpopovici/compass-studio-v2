@@ -35,7 +35,7 @@ public:
         total.start();
         std::vector<double> frames;
         do frames.push_back(frame());
-        while ((!canvas_->lastFrame().complete || panel_->loading()) && total.elapsed() < 60000);
+        while ((!canvas_->lastFrame().complete || panel_->busy()) && total.elapsed() < 60000);
         const double ms = round1(double(total.nsecsElapsed()) / 1e6);
         // the frame that follows the last arrival
         frames.push_back(frame());
@@ -138,6 +138,22 @@ int runBench(MainWindow& window, const QString& shots) {
     print(bench.pan("pan-1.5", x, y, -1.5, 1500, 3, 2250));
     print(bench.pan("pan0", x, y, 0, 1500, 3, 2250));
     print(bench.pan("fling0", x, y, 0, 6000, 2, 12000));
+    for (const auto drawing : {Settings::Drawing::Cpu, Settings::Drawing::Gpu}) {
+        // the time without a chance to handle input is what the user feels as a hang
+        QElapsedTimer total, gap;
+        total.start(), gap.start();
+        double longest = 0;
+        const long before = canvas->lastFrame().number;
+        window.apply({drawing});
+        while (window.busy() || canvas->lastFrame().number == before) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+            longest = std::max(longest, double(gap.nsecsElapsed()) / 1e6);
+            gap.restart();
+            canvas->update();
+            if (total.elapsed() > 30000) break;
+        }
+        print({{"switch_to", drawing == Settings::Drawing::Cpu ? "cpu" : "gpu"}, {"total_ms", round1(double(total.nsecsElapsed()) / 1e6)}, {"longest_hang_ms", round1(longest)}});
+    }
     panel->showAll(false);
     print(bench.pan("image-only-pan-1.5", x, y, -1.5, 1500, 3, 2250));
     return 0;

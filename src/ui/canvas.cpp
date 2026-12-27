@@ -47,6 +47,7 @@ protected:
         f.complete = f.sharpness == 1;
         f.totalMs = msSince(start);
         ++f.number;
+        if (f.complete) QMetaObject::invokeMethod(canvas_, [c = canvas_] { emit c->drawnCompletely(Renderer::Cpu); }, Qt::QueuedConnection);
     }
 
 private:
@@ -87,6 +88,7 @@ protected:
         f.complete = f.sharpness == 1 && !more;
         f.totalMs = msSince(start);
         ++f.number;
+        if (f.complete) QMetaObject::invokeMethod(canvas_, [c = canvas_] { emit c->drawnCompletely(Renderer::Gpu); }, Qt::QueuedConnection);
         if (more) QMetaObject::invokeMethod(this, qOverload<>(&QWidget::update), Qt::QueuedConnection);
     }
 

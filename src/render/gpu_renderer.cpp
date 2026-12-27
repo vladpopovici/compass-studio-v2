@@ -20,7 +20,8 @@ namespace {
 
 using GL = QOpenGLFunctions_3_3_Core;
 
-constexpr size_t kUploadPerFrame = 32u << 20;  // bytes of polygons
+constexpr size_t kUploadPiece = 16u << 20;  // bytes of polygons
+constexpr double kUploadMs = 20;            // per frame, spent on such pieces
 constexpr int kTilesPerFrame = 8;
 constexpr size_t kMaxTextures = 512;  // 1 MB each
 constexpr GLuint kRestart = 0xffffffffu;
@@ -170,8 +171,8 @@ struct GpuRenderer::Impl {
         return out;
     }
 
-    /// Uploads up to `budget` bytes and returns what is left of it.
-    size_t upload(PolygonBuffers& p, size_t budget) {
+    /// Uploads the next `budget` bytes.
+    void upload(PolygonBuffers& p, size_t budget) {
         const Rings& r = p.set->rings;
         const auto& t = p.set->triangles();
         const struct {
@@ -194,7 +195,6 @@ struct GpuRenderer::Impl {
             }
             before += part.size;
         }
-        return budget;
     }
 };
 
@@ -282,7 +282,8 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
 
     start = std::chrono::steady_clock::now();
     for (auto& [set, p] : d.polygons) p.used = false;
-    size_t budget = kUploadPerFrame;
+    bool uploaded = false;  // at least one piece per frame, however slow
+    const auto mayUpload = [&] { return !uploaded || msSince(start) < kUploadMs; };
     d.shapes->bind();
     d.shapes->setUniformValue("origin", float(view.x), float(view.y));
     d.shapes->setUniformValue("scale", float(2 * view.scale / view.width), float(2 * view.scale / view.height));
@@ -295,8 +296,16 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
     std::vector<const void*> lineAt, triangleAt;
     long shapes = 0;
     for (const auto& g : scene.groups) {
+        // reserving memory for every group in one frame would take long
+        if (!mayUpload() && !d.polygons.contains(g.polygons.get())) {
+            more = true;
+            continue;
+        }
         PolygonBuffers& p = d.buffers(g.polygons);
-        if (!p.ready()) budget = d.upload(p, budget);
+        while (!p.ready() && mayUpload()) {
+            d.upload(p, kUploadPiece);
+            uploaded = true;
+        }
         if (!p.ready()) {
             more = true;
             continue;

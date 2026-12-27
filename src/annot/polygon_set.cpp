@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <mapbox/earcut.hpp>
 #include <mutex>
@@ -53,6 +54,7 @@ PolygonSet::Simplified simplify(const Rings& from, uint32_t ring0, uint32_t ring
 struct PolygonSet::Lazy {
     std::once_flag once;
     Triangles triangles;
+    std::atomic<bool> done = false;
 };
 
 PolygonSet::PolygonSet(std::vector<PolygonBatch> batches) : lazy_(std::make_shared<Lazy>()) {
@@ -107,7 +109,7 @@ PolygonSet::PolygonSet(std::vector<PolygonBatch> batches) : lazy_(std::make_shar
     rings.xy.resize(size_t(firstVertex[n]) * 2);
     rings.ringStart.resize(size_t(firstRing[n]) + 1);
     constexpr uint32_t kBlock = 1 << 14;
-    parallelFor(int((n + kBlock - 1) / kBlock), [&](int block) {
+    parallelForInBackground(int((n + kBlock - 1) / kBlock), [&](int block) {
         for (uint32_t i = uint32_t(block) * kBlock; i < std::min(n, (uint32_t(block) + 1) * kBlock); ++i) {
             const auto& b = batches[refs[i].batch];
             const uint32_t r0 = b.firstRing[refs[i].index], v0 = b.rings.ringStart[r0];
@@ -120,7 +122,7 @@ PolygonSet::PolygonSet(std::vector<PolygonBatch> batches) : lazy_(std::make_shar
     batches.clear();
 
     details_.resize(detailed.size());
-    parallelFor(int(detailed.size()), [&](int d) {
+    parallelForInBackground(int(detailed.size()), [&](int d) {
         const uint32_t i = detailed[d];
         for (int level = 0; level < kLevels; ++level)
             details_[d].push_back(simplify(rings, firstRing[i], firstRing[i + 1], level == 0 ? 0.f : 0.5f * float(1 << level)));
@@ -145,6 +147,8 @@ size_t PolygonSet::bytes() const {
     return n;
 }
 
+bool PolygonSet::hasTriangles() const { return lazy_->done; }
+
 const PolygonSet::Triangles& PolygonSet::triangles() const {
     std::call_once(lazy_->once, [this] {
         const uint32_t n = size();
@@ -153,7 +157,7 @@ const PolygonSet::Triangles& PolygonSet::triangles() const {
         std::vector<std::vector<uint32_t>> made(blocks);
         auto& out = lazy_->triangles;
         out.start.assign(n + 1, 0);
-        parallelFor(blocks, [&](int block) {
+        parallelForInBackground(blocks, [&](int block) {
             using Point = std::array<float, 2>;
             mapbox::detail::Earcut<uint32_t> earcut;
             std::vector<std::vector<Point>> polygon;
@@ -178,6 +182,7 @@ const PolygonSet::Triangles& PolygonSet::triangles() const {
         std::partial_sum(out.start.begin(), out.start.end(), out.start.begin());
         out.indices.reserve(out.start.back());
         for (auto& m : made) out.indices.insert(out.indices.end(), m.begin(), m.end()), m = {};
+        lazy_->done = true;
     });
     return lazy_->triangles;
 }

@@ -1,7 +1,7 @@
 #include "ui/main_window.h"
 
 #include <QAction>
-#include <QActionGroup>
+#include <QApplication>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QMenuBar>
@@ -12,6 +12,7 @@
 #include <exception>
 
 #include "ui/image_dialog.h"
+#include "ui/settings_dialog.h"
 
 namespace cs {
 namespace {
@@ -19,26 +20,52 @@ namespace {
 std::filesystem::path toPath(const QString& s) { return std::filesystem::path(s.toStdString()); }
 QString toText(const std::filesystem::path& p) { return QString::fromStdString(p.string()); }
 
+Canvas::Renderer rendererFor(const Settings& settings, const std::string& device) {
+    return device.empty() || settings.drawing == Settings::Drawing::Cpu ? Canvas::Renderer::Cpu : Canvas::Renderer::Gpu;
+}
+
 }  // namespace
 
-MainWindow::MainWindow(Canvas::Renderer renderer, const std::string& device)
-    : canvas_(new Canvas(renderer, this)), panel_(new AnnotationPanel(this)), cursorLabel_(new QLabel), zoomLabel_(new QLabel),
-      rendererLabel_(new QLabel) {
+MainWindow::MainWindow(const Settings& settings, const std::string& device)
+    : device_(device), settings_(settings), canvas_(new Canvas(rendererFor(settings, device), this)), panel_(new AnnotationPanel(this)),
+      dock_(new QDockWidget(tr("Annotations"), this)), cursorLabel_(new QLabel), zoomLabel_(new QLabel), rendererLabel_(new QLabel),
+      busyLabel_(new QLabel), busyBar_(new QProgressBar) {
     setWindowTitle("Compass Studio");
     resize(1500, 950);
     setCentralWidget(canvas_);
 
-    auto* dock = new QDockWidget(tr("Annotations"), this);
-    dock->setObjectName("annotations");
-    dock->setWidget(panel_);
-    addDockWidget(Qt::LeftDockWidgetArea, dock);
-    resizeDocks({dock}, {320}, Qt::Horizontal);
+    dock_->setObjectName("annotations");
+    dock_->setWidget(panel_);
+    addDockWidget(Qt::LeftDockWidgetArea, dock_);
+    resizeDocks({dock_}, {320}, Qt::Horizontal);
 
+    busyBar_->setRange(0, 0);  // no known end
+    busyBar_->setTextVisible(false);
+    busyBar_->setFixedSize(110, 8);
     statusBar()->addWidget(cursorLabel_);
+    statusBar()->addPermanentWidget(busyLabel_);
+    statusBar()->addPermanentWidget(busyBar_);
     statusBar()->addPermanentWidget(zoomLabel_);
     statusBar()->addPermanentWidget(rendererLabel_);
-    buildMenus(device);
+    buildMenus();
+    showBusy();
+    const bool gpu = canvas_->renderer() == Canvas::Renderer::Gpu;
+    rendererLabel_->setText(gpu ? tr("GPU") : tr("CPU"));
+    panel_->prepareForGpu(gpu);
+    panel_->setDrawnByGpu(gpu);
 
+    connect(panel_, &AnnotationPanel::busyChanged, this, &MainWindow::showBusy);
+    connect(panel_, &AnnotationPanel::preparedForGpu, this, [this] {
+        if (canvas_->renderer() == Canvas::Renderer::Gpu) return;
+        panel_->setDrawnByGpu(true);
+        canvas_->setRenderer(Canvas::Renderer::Gpu);
+        rendererLabel_->setText(tr("GPU"));
+    });
+    connect(canvas_, &Canvas::drawnCompletely, this, [this](Canvas::Renderer by) {
+        if (!switching_ || by != Canvas::Renderer::Gpu) return;
+        switching_ = false;
+        showBusy();
+    });
     connect(panel_, &AnnotationPanel::groupsChanged, canvas_, &Canvas::setGroups);
     connect(panel_, &AnnotationPanel::message, this, [this](const QString& text) { statusBar()->showMessage(text, 8000); });
     connect(canvas_, &Canvas::cursorMoved, this, [this](double x, double y) {
@@ -50,13 +77,13 @@ MainWindow::MainWindow(Canvas::Renderer renderer, const std::string& device)
     connect(canvas_, &Canvas::viewChanged, this, [this] { zoomLabel_->setText(tr("%1 %").arg(canvas_->view().scale * 100, 0, 'g', 3)); });
 }
 
-void MainWindow::buildMenus(const std::string& device) {
+void MainWindow::buildMenus() {
     auto* file = menuBar()->addMenu(tr("&File"));
     file->addAction(tr("&Open…"), QKeySequence::Open, this, &MainWindow::chooseImage);
     file->addAction(tr("Open &annotation…"), QKeySequence("Ctrl+Shift+O"), this, &MainWindow::chooseAnnotation);
-    file->addAction(tr("&Load all annotations"), QKeySequence("Ctrl+L"), this, [this] {
-        if (canvas_->image()) statusBar()->showMessage(tr("%n annotation file(s) added", nullptr, openAllAnnotations()), 5000);
-    });
+    file->addAction(tr("&Load all annotations…"), QKeySequence("Ctrl+L"), this, &MainWindow::chooseAllAnnotations);
+    file->addSeparator();
+    file->addAction(tr("&Settings…"), QKeySequence("Ctrl+,"), this, &MainWindow::chooseSettings);
     file->addSeparator();
     file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
 
@@ -70,24 +97,10 @@ void MainWindow::buildMenus(const std::string& device) {
     viewMenu->addAction(tr("Zoom &in"), QKeySequence("+"), this, [=, this] { canvas_->zoomBy(1, centre()); });
     viewMenu->addAction(tr("Zoom &out"), QKeySequence("-"), this, [=, this] { canvas_->zoomBy(-1, centre()); });
     viewMenu->addSeparator();
-    auto* drawing = viewMenu->addMenu(tr("&Drawing"));
-    auto* choice = new QActionGroup(this);
-    const auto add = [&](const QString& text, Canvas::Renderer r, bool enabled) {
-        auto* a = drawing->addAction(text);
-        a->setCheckable(true);
-        a->setEnabled(enabled);
-        a->setChecked(canvas_->renderer() == r);
-        choice->addAction(a);
-        const auto label = r == Canvas::Renderer::Gpu ? tr("GPU") : tr("CPU");
-        if (a->isChecked()) rendererLabel_->setText(label), panel_->setForGpu(r == Canvas::Renderer::Gpu);
-        connect(a, &QAction::triggered, this, [this, r, label] {
-            canvas_->setRenderer(r);
-            panel_->setForGpu(r == Canvas::Renderer::Gpu);
-            rendererLabel_->setText(label);
-        });
-    };
-    add(device.empty() ? tr("GPU (none found)") : tr("GPU: %1").arg(QString::fromStdString(device)), Canvas::Renderer::Gpu, !device.empty());
-    add(tr("CPU"), Canvas::Renderer::Cpu, true);
+    auto* panel = dock_->toggleViewAction();
+    panel->setText(tr("Annotations &panel"));
+    panel->setShortcut(QKeySequence("["));
+    viewMenu->addAction(panel);
 
     auto* annotations = menuBar()->addMenu(tr("&Annotations"));
     annotations->addAction(tr("&Show all"), this, [this] { panel_->showAll(true); });
@@ -135,12 +148,72 @@ bool MainWindow::openAnnotation(const std::filesystem::path& path) {
     }
 }
 
-int MainWindow::openAllAnnotations() {
-    // beside the image, or in a folder "annot" beside the image's folder
-    const auto folder = imagePath_.parent_path();
+int MainWindow::openAllAnnotations(const std::filesystem::path& folder) {
     int n = 0;
-    for (const auto& p : storesOf(imagePath_, {folder, folder.parent_path() / "annot"})) n += openAnnotation(p);
+    for (const auto& p : storesOf(imagePath_, {folder})) n += openAnnotation(p);
     return n;
+}
+
+std::filesystem::path MainWindow::annotationFolder() const {
+    const auto beside = imagePath_.parent_path();
+    for (const auto& folder : {beside, beside.parent_path() / "annot"})
+        if (!storesOf(imagePath_, {folder}).empty()) return folder;
+    const QString last = QSettings().value("annotationFolder").toString();
+    return QFileInfo(last).isDir() ? toPath(last) : beside;
+}
+
+void MainWindow::apply(const Settings& settings) {
+    settings_ = settings;
+    const auto wanted = rendererFor(settings, device_);
+    if (wanted == Canvas::Renderer::Cpu) {
+        // at once; anything still being prepared for the GPU is dropped
+        switching_ = false;
+        panel_->prepareForGpu(false);
+        panel_->setDrawnByGpu(false);
+        if (canvas_->renderer() != wanted) canvas_->setRenderer(wanted);
+        rendererLabel_->setText(tr("CPU"));
+    } else if (canvas_->renderer() != wanted && !switching_) {
+        // the CPU goes on drawing until the annotations are ready for the GPU
+        switching_ = true;
+        showBusy();
+        panel_->prepareForGpu(true);
+    }
+    showBusy();
+}
+
+void MainWindow::showBusy() {
+    const bool on = busy();
+    busyLabel_->setText(switching_ ? tr("Switching to the GPU…") : tr("Loading annotations…"));
+    busyLabel_->setVisible(on);
+    busyBar_->setVisible(on);
+    if (on == cursorShown_) return;
+    cursorShown_ = on;
+    if (on) QApplication::setOverrideCursor(Qt::BusyCursor);
+    else QApplication::restoreOverrideCursor();
+}
+
+void MainWindow::chooseSettings() {
+    SettingsDialog dialog(settings_, QString::fromStdString(device_), this);
+    if (dialog.exec() != QDialog::Accepted || dialog.settings() == settings_) return;
+    dialog.settings().save();
+    apply(dialog.settings());
+}
+
+void MainWindow::chooseAllAnnotations() {
+    if (!canvas_->image()) return warn(tr("Open an image first."));
+    QFileDialog dialog(this, tr("Load all annotations from folder"), toText(annotationFolder()));
+    dialog.setOption(QFileDialog::DontUseNativeDialog);  // shows the files too, as a check
+    dialog.setFileMode(QFileDialog::Directory);
+    dialog.setOption(QFileDialog::ShowDirsOnly, false);
+    dialog.setLabelText(QFileDialog::Accept, tr("Load"));
+    if (dialog.exec() != QDialog::Accepted) return;
+    const QString chosen = dialog.selectedFiles().value(0);
+    const auto folder = toPath(chosen);
+    if (storesOf(imagePath_, {folder}).empty())
+        return warn(tr("There are no annotations of this image in %1. Their names are %2.ann.sqlite or %2.*.ann.sqlite.")
+                        .arg(QFileInfo(chosen).fileName(), toText(imagePath_.stem())));
+    QSettings().setValue("annotationFolder", chosen);
+    statusBar()->showMessage(tr("Annotation files added: %1").arg(openAllAnnotations(folder)), 5000);
 }
 
 void MainWindow::chooseImage() {

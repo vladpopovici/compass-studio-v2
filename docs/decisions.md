@@ -37,6 +37,23 @@ panning and no overview files are needed. Polygons over 64 vertices also keep co
 simplified to half a screen pixel per zoom level. Memory is about 190 bytes per nucleus;
 there is no limit yet.
 
+## D4. Changing the renderer happens in the background
+
+The CPU goes on drawing while the annotations are prepared for the GPU on threads of
+their own, then the window switches. Uploading takes at most about 20 ms of a frame. A
+busy cursor and a line in the status bar show until the first complete GPU picture.
+
+CPU to GPU at the whole slide, every group shown, one or two runs each, same laptop:
+
+| | before | after |
+|---|---|---|
+| 2.66M polygons: longest freeze | 0.42 s | 0.14 s |
+| 2.66M polygons: until complete | 0.86 s | 0.75 s |
+| 12.3M polygons: longest freeze | 2.6 to 2.8 s | 0.16 s |
+| 12.3M polygons: until complete | 8.3 to 8.5 s | 6.1 to 6.3 s |
+
+What draws is chosen in File > Settings (automatic, GPU, CPU) and remembered.
+
 ## Measurements, 2026-12-27
 
 Laptop with integrated graphics (Ryzen 7 PRO 7840U, 8 cores, Radeon 780M), X11, canvas

@@ -91,4 +91,16 @@ void parallelFor(int count, const std::function<void(int)>& body) {
     pool().run(count, body);
 }
 
+void parallelForInBackground(int count, const std::function<void(int)>& body) {
+    const int threads = std::min(count, std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 8));
+    std::atomic<int> next = 0;
+    const auto drain = [&] {
+        for (int i; (i = next.fetch_add(1)) < count;) body(i);
+    };
+    std::vector<std::thread> helpers;
+    for (int i = 1; i < threads; ++i) helpers.emplace_back(drain);
+    drain();
+    for (auto& t : helpers) t.join();
+}
+
 }  // namespace cs

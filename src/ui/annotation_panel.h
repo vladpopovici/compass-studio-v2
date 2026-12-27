@@ -22,13 +22,19 @@ public:
     bool addStore(std::shared_ptr<const AnnotationStore> store, const QString& name);
     void clearStores();
     void showAll(bool on);
-    /// Also prepares newly read groups for the GPU, in the background.
-    void setForGpu(bool on) { forGpu_ = on; }
-    bool loading() const { return pending_ > 0; }
+    /// Prepares the groups for the GPU in the background, those read later too.
+    /// preparedForGpu follows once every group shown is ready.
+    void prepareForGpu(bool on);
+    /// Tells the panel what draws: the GPU is given only groups that are prepared.
+    void setDrawnByGpu(bool on);
+    /// True while groups are being read or prepared.
+    bool busy() const;
 
 signals:
     void groupsChanged(std::vector<cs::GroupLayer> groups);  // to draw, in order
     void message(const QString& text);
+    void preparedForGpu();
+    void busyChanged(bool busy);
 
 private:
     struct Group {
@@ -37,15 +43,19 @@ private:
         QColor color;
         PolygonSetPtr polygons;
         bool requested = false;
+        bool preparing = false;
     };
     void changed(QTreeWidgetItem* item);
     void load(int key);
+    void prepare(int key);
     void publish();
 
     std::map<int, Group> groups_;  // by key, in panel order
     std::map<int, QTreeWidgetItem*> items_;
     int nextKey_ = 0;
-    int pending_ = 0;
+    bool wasBusy_ = false;
+    bool drawnByGpu_ = false;
+    bool announced_ = true;  // preparedForGpu was sent
     std::atomic<bool> forGpu_ = false;
     QThreadPool workers_;
 };

@@ -51,6 +51,7 @@ public:
 
 signals:
     void viewChanged();
+    void drawnCompletely(Renderer by);  // nothing is missing in the frame just drawn
     void cursorMoved(double x, double y);  // level-0 px
 
 protected:

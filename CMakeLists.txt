@@ -45,18 +45,21 @@ target_link_libraries(compass_studio_core PUBLIC Qt6::Core Qt6::Gui Qt6::OpenGL 
   PRIVATE blosc_static ${SQLITE_TARGET})
 target_compile_options(compass_studio_core PRIVATE -Wall -Wextra)
 
-add_executable(compass-studio-v2
-  src/app/main.cpp src/app/bench.cpp
-  src/ui/canvas.cpp src/ui/annotation_panel.cpp src/ui/image_dialog.cpp src/ui/main_window.cpp)
-target_link_libraries(compass-studio-v2 PRIVATE compass_studio_core Qt6::Widgets Qt6::OpenGLWidgets)
+add_library(compass_studio_ui STATIC
+  src/ui/canvas.cpp src/ui/annotation_panel.cpp src/ui/image_dialog.cpp src/ui/settings.cpp src/ui/settings_dialog.cpp
+  src/ui/main_window.cpp)
+target_link_libraries(compass_studio_ui PUBLIC compass_studio_core Qt6::Widgets Qt6::OpenGLWidgets)
+target_compile_options(compass_studio_ui PRIVATE -Wall -Wextra)
+
+add_executable(compass-studio-v2 src/app/main.cpp src/app/bench.cpp)
+target_link_libraries(compass-studio-v2 PRIVATE compass_studio_ui)
 target_compile_options(compass-studio-v2 PRIVATE -Wall -Wextra)
 
 enable_testing()
 add_executable(core_tests tests/core_tests.cpp)
 target_link_libraries(core_tests PRIVATE compass_studio_core ${SQLITE_TARGET})
 add_test(NAME core_tests COMMAND core_tests)
-add_executable(ui_tests tests/ui_tests.cpp src/ui/image_dialog.cpp)
-target_include_directories(ui_tests PRIVATE src)
-target_link_libraries(ui_tests PRIVATE Qt6::Widgets Qt6::Test)
+add_executable(ui_tests tests/ui_tests.cpp)
+target_link_libraries(ui_tests PRIVATE compass_studio_ui Qt6::Test ${SQLITE_TARGET})
 add_test(NAME ui_tests COMMAND ui_tests)
 set_tests_properties(ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)

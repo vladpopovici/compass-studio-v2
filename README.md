@@ -22,7 +22,7 @@ and the OpenGL headers. c-blosc and earcut are downloaded while configuring.
 
 | Option | Meaning |
 |---|---|
-| `--renderer cpu\|gpu\|auto` | what draws; `auto` takes the GPU if there is one |
+| `--renderer cpu\|gpu\|auto` | what draws, instead of the choice saved in File > Settings; `auto` takes the GPU if there is one |
 | `--all-annotations` | also add `SLIDE.*.ann.sqlite`, beside the image or in `../annot` |
 | `--threads N` | threads for drawing |
 | `--bench [--shots DIR]` | play fixed views with every group shown, print times as JSON |

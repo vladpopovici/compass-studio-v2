@@ -3,7 +3,7 @@
 #include <QHeaderView>
 #include <QLocale>
 #include <QPainter>
-#include <QPointer>
+#include <algorithm>
 #include <exception>
 
 namespace cs {
@@ -93,11 +93,13 @@ bool AnnotationPanel::addStore(std::shared_ptr<const AnnotationStore> store, con
 }
 
 void AnnotationPanel::clearStores() {
-    const QSignalBlocker quiet(this);
-    workers_.clear();
-    groups_.clear();
-    items_.clear();
-    clear();
+    {
+        const QSignalBlocker quiet(this);
+        workers_.clear();
+        groups_.clear();
+        items_.clear();
+        clear();
+    }
     publish();
 }
 
@@ -123,7 +125,6 @@ void AnnotationPanel::load(int key) {
     Group& g = groups_.at(key);
     if (g.requested) return;
     g.requested = true;
-    ++pending_;
     workers_.start([this, key, store = g.store, id = g.id] {
         PolygonSetPtr set;
         QString error;
@@ -134,24 +135,71 @@ void AnnotationPanel::load(int key) {
             error = QString::fromUtf8(e.what());
         }
         QMetaObject::invokeMethod(this, [this, key, set, error] {
-            --pending_;
             const auto it = groups_.find(key);
             if (it == groups_.end()) return;  // closed meanwhile
             it->second.polygons = set;
             if (!set) {
                 it->second.requested = false;
                 emit message(error);
+            } else if (forGpu_) {
+                prepare(key);  // when the GPU was chosen while it was being read
             }
             publish();
         });
     });
 }
 
+void AnnotationPanel::prepare(int key) {
+    Group& g = groups_.at(key);
+    if (!g.polygons || g.polygons->hasTriangles() || g.preparing) return;
+    g.preparing = true;
+    // groups shown come first
+    workers_.start([this, key, set = g.polygons] {
+        if (forGpu_) set->triangles();
+        QMetaObject::invokeMethod(this, [this, key] {
+            const auto it = groups_.find(key);
+            if (it == groups_.end()) return;
+            it->second.preparing = false;
+            if (forGpu_) prepare(key);  // chosen again meanwhile
+            publish();
+        });
+    }, items_.at(key)->checkState(0) == Qt::Checked ? 1 : 0);
+}
+
+void AnnotationPanel::prepareForGpu(bool on) {
+    forGpu_ = on;
+    announced_ = !on;
+    if (on)
+        for (auto& [key, g] : groups_) prepare(key);
+    publish();
+}
+
+void AnnotationPanel::setDrawnByGpu(bool on) {
+    drawnByGpu_ = on;
+    publish();
+}
+
+bool AnnotationPanel::busy() const {
+    return std::any_of(groups_.begin(), groups_.end(), [](const auto& e) {
+        return (e.second.requested && !e.second.polygons) || e.second.preparing;
+    });
+}
+
 void AnnotationPanel::publish() {
     std::vector<GroupLayer> out;
+    bool allReady = true;
     for (const auto& [key, g] : groups_)
-        if (g.polygons && items_.at(key)->checkState(0) == Qt::Checked) out.push_back({g.polygons, g.color.rgb(), 0.3f});
+        if (g.polygons && items_.at(key)->checkState(0) == Qt::Checked) {
+            const bool ready = g.polygons->hasTriangles();
+            allReady &= ready;
+            if (ready || !drawnByGpu_) out.push_back({g.polygons, g.color.rgb(), 0.3f});
+        }
     emit groupsChanged(std::move(out));
+    if (!announced_ && allReady) {
+        announced_ = true;
+        emit preparedForGpu();
+    }
+    if (busy() != wasBusy_) emit busyChanged(wasBusy_ = !wasBusy_);
 }
 
 }  // namespace cs
