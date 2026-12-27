@@ -1,5 +1,8 @@
 // Tests of the windows; run with QT_QPA_PLATFORM=offscreen.
+#include <QLabel>
+#include <QLineEdit>
 #include <QListView>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -18,6 +21,7 @@
 #include <QStyleOption>
 #include <QTimer>
 
+#include "annot/sidecar.h"
 #include "ui/image_dialog.h"
 #include "ui/main_window.h"
 #include "ui/settings_dialog.h"
@@ -55,6 +59,83 @@ void makeStore(const QString& path) {
                  nullptr, nullptr, nullptr);
     sqlite3_close(db);
 }
+
+/// Two squares of 100 px, one in the other's neighbour group, and a small one inside the first.
+void makeCells(const QString& path) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    const std::filesystem::path made = (path + ".made").toStdString();
+    { cs::Sidecar s(made, "none"); }  // has the schema of a store
+    sqlite3* db = nullptr;
+    sqlite3_open(made.c_str(), &db);
+    const auto square = [](int id, double x, double y, double side) {
+        const cs::Geometry g{cs::Geometry::Type::Polygon, {{{x, y}, {x + side, y}, {x + side, y + side}, {x, y + side}, {x, y}}}};
+        const auto wkb = cs::toWkb(g);
+        return QString("INSERT INTO objects VALUES(%1, 4, 'cell %1', x'%2', NULL, %3, %4, %5, %6);").arg(id)
+            .arg(QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(wkb.data()), qsizetype(wkb.size())).toHex())).arg(x).arg(y).arg(x + side).arg(y + side);
+    };
+    const QString sql = "PRAGMA journal_mode = DELETE; INSERT INTO layers VALUES(1,'cells'); INSERT INTO groups VALUES(1,1,'a'),(2,1,'b');" +
+        square(5, 100, 100, 100) + square(6, 120, 120, 20) + square(7, 400, 400, 100) +
+        "INSERT INTO object_groups VALUES(5,1),(6,1),(7,2); INSERT INTO scalar_attributes VALUES(1,'size');"
+        "INSERT INTO object_scalar_sparse VALUES(5, x'01000000', x'00002040'); DELETE FROM meta WHERE key LIKE 'cs%'";
+    char* error = nullptr;
+    if (sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, &error)) qFatal("%s", error);
+    sqlite3_close(db);
+    std::filesystem::rename(made, path.toStdString());
+}
+
+/// A window with the cells shown at one screen px per image px, and the mouse in image px.
+struct Editing {
+    QTemporaryDir dir;
+    QString store = dir.filePath("annot/s.cells.ann.sqlite");
+    cs::MainWindow w{{}, ""};
+    Editing() {
+        makeCells(store);
+        w.show();
+        if (!w.openImage(makeSlide(dir.path()).toStdString()) || !w.openAnnotation(store.toStdString())) qFatal("no slide");
+        w.panel()->showAll(true);
+        while (w.busy()) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        w.canvas()->setView(300, 300, 0);
+        w.activateWindow();
+        if (!QTest::qWaitForWindowActive(&w)) qFatal("no shortcuts");
+    }
+    QPoint at(double x, double y) {
+        const auto v = w.canvas()->view();
+        return QPoint(int(std::lround(x - v.x)), int(std::lround(y - v.y)));
+    }
+    void click(double x, double y, Qt::KeyboardModifiers m = {}) { QTest::mouseClick(w.canvas(), Qt::LeftButton, m, at(x, y)); }
+    void drag(double x0, double y0, double x1, double y1) {
+        const QPoint from = at(x0, y0), to = at(x1, y1);  // before the slide moves
+        QTest::mousePress(w.canvas(), Qt::LeftButton, {}, from);
+        for (const double t : {0.3, 0.7, 1.0}) {
+            const QPoint p = from + t * (to - from);
+            QMouseEvent move(QEvent::MouseMove, p, w.canvas()->mapToGlobal(p), Qt::NoButton, Qt::LeftButton, {});
+            QApplication::sendEvent(w.canvas(), &move);
+        }
+        QTest::mouseRelease(w.canvas(), Qt::LeftButton, {}, to);
+    }
+    void key(Qt::Key k, Qt::KeyboardModifiers m = {}) {
+        w.activateWindow();  // a question asked before may have been the active one
+        if (!QTest::qWaitForWindowActive(&w)) qFatal("no shortcuts");
+        QTest::keyClick(&w, k, m);
+    }
+    /// Answers the next question about copying a layer.
+    void answer(bool yes) {
+        QTimer::singleShot(10, &w, [this, yes] {
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!box) return answer(yes);  // not asked yet
+            ++asked;
+            for (auto* b : box->buttons())
+                if ((box->buttonRole(b) == QMessageBox::AcceptRole) == yes) return b->click();
+        });
+    }
+    const std::vector<cs::Editor::Selected>& selected() { return w.editor()->selection(); }
+    std::vector<int64_t> ids() {
+        std::vector<int64_t> out;
+        for (const auto& s : selected()) out.push_back(s.ref.id);
+        return out;
+    }
+    int asked = 0;
+};
 
 double luminance(QColor c) {
     const auto f = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
@@ -220,6 +301,194 @@ private slots:
         action(w, "Load all annotations…")->trigger();
         QVERIFY(told);
         QCOMPARE(w.panel()->topLevelItemCount(), 0);
+    }
+
+    void clickingSelectsAndShowsTheProperties() {
+        Editing e;
+        e.click(180, 180);
+        QCOMPARE(e.ids(), std::vector<int64_t>{5});
+        e.click(130, 130);
+        QCOMPARE(e.ids(), std::vector<int64_t>{6});  // the smaller of two around the point
+        e.click(180, 180, Qt::ShiftModifier);
+        QCOMPARE(e.ids(), (std::vector<int64_t>{6, 5}));
+        e.click(130, 130, Qt::ShiftModifier);
+        QCOMPARE(e.ids(), std::vector<int64_t>{5});
+        auto* panel = e.w.findChild<cs::Inspector*>();
+        const auto text = [&](const char* name) { auto* l = panel->findChild<QLabel*>(name); return l && panel->widget()->isAncestorOf(l) ? l->text() : QString(); };
+        QTRY_COMPARE(text("title"), "cell 5");
+        QCOMPARE(text("area"), QLocale().toString(2500.0, 'f', 0) + " µm²");  // 0.5 µm per px
+        QCOMPARE(panel->findChild<QLineEdit*>("value:size")->text(), "2.5");
+        // moving the slide is not a click, a click beside everything clears
+        const auto before = e.w.canvas()->view();
+        e.drag(300, 300, 320, 310);
+        QCOMPARE(e.ids().size(), 1);
+        QCOMPARE(e.w.canvas()->view().x, before.x - 20);
+        e.click(300, 300);
+        QVERIFY(e.ids().empty());
+        // outlines only: the inside is not part of the drawing
+        action(e.w, "Fill polygons")->setChecked(false);
+        e.click(180, 180);
+        QVERIFY(e.ids().empty());
+        e.click(200, 180);
+        QCOMPARE(e.ids(), std::vector<int64_t>{5});
+        e.key(Qt::Key_Escape);
+        QVERIFY(e.ids().empty());
+        // looking does not make a curation file
+        QVERIFY(cs::Sidecar::find(e.store.toStdString()).empty());
+        action(e.w, "Fill polygons")->setChecked(true);
+    }
+
+    void shapesAreChangedInACopy() {
+        Editing e;
+        const auto stamp = QFileInfo(e.store).lastModified();
+        e.click(450, 450);
+        e.key(Qt::Key_E);
+        e.answer(false);
+        e.drag(450, 450, 470, 450);
+        QTRY_COMPARE(e.asked, 1);
+        QVERIFY(cs::Sidecar::find(e.store.toStdString()).empty() && !e.w.editor()->canUndo());
+        e.answer(true);
+        e.drag(450, 450, 470, 450);
+        QTRY_COMPARE(e.asked, 2);
+        QTRY_VERIFY(!cs::Sidecar::find(e.store.toStdString()).empty());
+        QCOMPARE(e.ids(), std::vector<int64_t>{7});  // still selected
+        const auto box = [&] { return e.selected().at(0).info.geometry.bounds(); };
+        e.drag(450, 450, 470, 440);  // inside: moves
+        QVERIFY(box().x0 == 420 && box().y0 == 390 && box().x1 == 520);
+        e.w.canvas()->drawNow();
+        const auto picture = e.w.canvas()->grabFrame();
+        QCOMPARE(picture.pixelColor(e.at(405, 470)), QColor(Qt::white));  // gone from its old place
+        QVERIFY(picture.pixelColor(e.at(510, 470)) != QColor(Qt::white));
+        e.drag(420, 390, 410, 380);  // a vertex, the one that closes the ring
+        QVERIFY(box().x0 == 410 && box().y0 == 380 && e.selected()[0].info.geometry.vertices() == 5);
+        e.drag(520, 440, 560, 440);  // an edge: a new vertex
+        QVERIFY(box().x1 == 560 && e.selected()[0].info.geometry.vertices() == 6);
+        e.click(560, 440, Qt::AltModifier);
+        QVERIFY(box().x1 == 520 && e.selected()[0].info.geometry.vertices() == 5);
+        // an outline crossing itself is refused and goes back
+        const auto was = e.selected()[0].info.geometry;
+        e.drag(410, 380, 600, 440);
+        QVERIFY(e.selected()[0].info.geometry == was);
+        // the changed object is what the mouse finds
+        e.key(Qt::Key_V);
+        e.click(300, 300);
+        e.click(415, 395);
+        QCOMPARE(e.ids(), std::vector<int64_t>{7});
+        for (int i = 0; i < 4; ++i) e.key(Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(!e.w.editor()->canUndo() && box().x0 == 400 && box().x1 == 500);
+        e.key(Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(box().x0 == 420 && e.w.editor()->canRedo());
+        QCOMPARE(e.asked, 2);
+        QCOMPARE(QFileInfo(e.store).lastModified(), stamp);
+
+        // after a restart: the copy in place of the layer, and the history
+        cs::MainWindow next({}, "");
+        QVERIFY(next.openImage(e.dir.filePath("slides/s.zarr").toStdString()) && next.openAnnotation(e.store.toStdString()));
+        QCOMPARE(next.panel()->layers().size(), 1);
+        QVERIFY(next.panel()->layers()[0].editable && next.editor()->canUndo() && next.editor()->canRedo() && next.editor()->sessionEdits() == 0);
+        next.editor()->undo();
+        // the first window hears of it
+        e.w.editor()->poll();
+        QVERIFY(box().x0 == 400);
+    }
+
+    void newShapesGoIntoTheChosenGroup() {
+        Editing e;
+        e.answer(true);
+        const auto b = e.w.panel()->layers()[0].groups[1];
+        e.w.editor()->setTarget(b.key);
+        e.key(Qt::Key_R);
+        e.drag(300, 100, 340, 160);
+        QCOMPARE(e.asked, 1);
+        QCOMPARE(e.selected().size(), 1);
+        QVERIFY(e.selected()[0].group == b.key && e.selected()[0].info.geometry.area() == 2400);
+        QVERIFY(e.ids()[0] >= cs::Sidecar::kNewIds);
+        e.key(Qt::Key_P);
+        e.click(300, 200), e.click(350, 200), e.click(350, 250), e.click(420, 280);
+        e.key(Qt::Key_Backspace);  // the last vertex, not the selected object
+        e.key(Qt::Key_Return);
+        QVERIFY(e.selected()[0].info.geometry.area() == 1250 && !e.w.tools()->isDrawing());
+        e.click(300, 300), e.click(350, 300);
+        QTest::mouseClick(e.w.canvas(), Qt::LeftButton, {}, e.at(350, 350));
+        QTest::mouseDClick(e.w.canvas(), Qt::LeftButton, {}, e.at(350, 350));
+        QVERIFY(e.selected()[0].info.geometry.area() == 1250 && !e.w.tools()->isDrawing());
+        e.key(Qt::Key_C);
+        e.drag(200, 300, 280, 340);
+        QVERIFY(std::abs(e.selected()[0].info.geometry.area() - 3.1416 * 40 * 20) < 10);
+        e.key(Qt::Key_D);
+        e.drag(200, 400, 260, 400);  // a line has no area
+        QCOMPARE(e.w.editor()->sessionEdits(), 4);
+        const auto count = [&] { return e.w.panel()->layers()[0].objects; };
+        QTRY_COMPARE(count(), 7);
+        e.key(Qt::Key_V);
+        e.key(Qt::Key_Delete);
+        QVERIFY(e.selected().empty());
+        QTRY_COMPARE(count(), 6);
+        // everything back, then again
+        e.w.editor()->discardSession();
+        QTRY_COMPARE(count(), 3);
+        QVERIFY(!e.w.editor()->canUndo());
+        e.w.editor()->redo();
+        QTRY_COMPARE(count(), 6);
+        // save point of the layer
+        const int layer = e.w.panel()->layers()[0].key;
+        QTRY_VERIFY(e.w.editor()->unsaved(layer) > 0);
+        e.w.editor()->saveLayer(layer);
+        QCOMPARE(e.w.editor()->unsaved(layer), 0);
+        e.click(180, 180);
+        e.key(Qt::Key_Delete);
+        QTRY_COMPARE(e.w.editor()->unsaved(layer), 1);
+        e.w.editor()->discardLayer(layer);
+        QTRY_COMPARE(count(), 6);
+        QVERIFY(e.w.editor()->createLayer(e.w.panel()->stores()[0].first, "mine", {"x", "y"}));
+        QCOMPARE(e.w.panel()->layers().size(), 2);
+        QVERIFY(!e.w.editor()->createLayer(e.w.panel()->stores()[0].first, "mine", {"x"}));
+    }
+
+    void propertiesAreEdited() {
+        Editing e;
+        auto* panel = e.w.findChild<cs::Inspector*>();
+        e.click(180, 180);
+        e.answer(true);
+        const auto field = [&](const QString& name) -> QLineEdit* {
+            for (auto* f : panel->widget()->findChildren<QLineEdit*>(name)) return f;
+            return nullptr;
+        };
+        const auto info = [&]() -> const cs::ObjectInfo& { return e.selected().at(0).info; };
+        QTRY_VERIFY(field("value:size"));
+        field("value:size")->setText("4");
+        QTest::keyClick(field("value:size"), Qt::Key_Return);
+        QVERIFY(info().values.at("size") == 4 && e.asked == 1);
+        QTest::qWait(1);  // the panel is made anew
+        QCOMPARE(field("value:size")->text(), "4");
+        field("value:size")->setText("abc");
+        QTest::keyClick(field("value:size"), Qt::Key_Return);
+        QVERIFY(info().values.at("size") == 4 && field("value:size")->text() == "4");
+        field("newName")->setText("grade"), field("newValue")->setText("3");
+        QTest::keyClick(field("newValue"), Qt::Key_Return);
+        QCOMPARE(info().values.at("grade"), 3);
+        QTRY_VERIFY(field("value:grade"));
+        // the group
+        auto* box = panel->widget()->findChild<QComboBox*>("group");
+        box->setCurrentIndex(1);
+        emit box->activated(1);
+        QCOMPARE(e.selected()[0].group, e.w.panel()->layers()[0].groups[1].key);
+        // several at once, one step to undo
+        e.click(450, 450, Qt::ShiftModifier);
+        QTRY_VERIFY(panel->widget()->findChild<QWidget*>("all"));
+        field("newName")->setText("grade"), field("newValue")->setText("1.5");
+        QTest::keyClick(field("newValue"), Qt::Key_Return);
+        QVERIFY(e.selected()[0].info.values.at("grade") == 1.5 && e.selected()[1].info.values.at("grade") == 1.5);
+        e.w.editor()->undo();
+        QVERIFY(e.selected()[0].info.values.at("grade") == 3 && !e.selected()[1].info.values.contains("grade"));
+        // letters typed into a field are not tools
+        QTest::qWait(1);
+        e.w.activateWindow();
+        field("newName")->setFocus();
+        QTest::keyClicks(field("newName"), "perv");
+        QCOMPARE(field("newName")->text(), "perv");
+        QTest::keyClick(field("newName"), Qt::Key_Backspace);
+        QVERIFY(e.w.tools()->tool() == cs::Tools::Tool::Select && e.selected().size() == 2);
     }
 
     void zarrFolderIsChosenLikeAFile() {

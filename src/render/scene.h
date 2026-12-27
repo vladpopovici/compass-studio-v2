@@ -1,5 +1,7 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "annot/polygon_set.h"
@@ -11,6 +13,20 @@ struct GroupLayer {
     PolygonSetPtr polygons;
     uint32_t color = 0xffffffff;  // 0xffRRGGBB
     float fillOpacity = 0.3f;     // relative to the outline
+    /// Polygons left out (changed or being edited), as sorted indices; null: none.
+    std::shared_ptr<const std::vector<uint32_t>> hidden;
+
+    /// Calls f(a, b) for each run [a, b) of polygons to draw in [from, to).
+    template <class F>
+    void forRuns(uint32_t from, uint32_t to, F&& f) const {
+        if (hidden)
+            for (auto it = std::lower_bound(hidden->begin(), hidden->end(), from); it != hidden->end() && *it < to; ++it) {
+                if (*it > from) f(from, *it);
+                from = *it + 1;
+            }
+        if (from < to) f(from, to);
+    }
+    bool isHidden(uint32_t i) const { return hidden && std::binary_search(hidden->begin(), hidden->end(), i); }
 };
 
 struct SceneStyle {

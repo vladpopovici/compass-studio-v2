@@ -207,14 +207,16 @@ DrawStats drawOnCpu(const TilePlan& plan, const Scene& scene, const View& view, 
         for (const auto& c : set.chunks) {
             if (c.box.x0 > view.right() || c.box.x1 < view.x || c.box.y0 > view.bottom() || c.box.y1 < view.y) continue;
             const uint32_t end = c.first + set.countAtLeast(c, minArea);
-            for (uint32_t i = c.first; i < end; ++i) {
-                const Box& b = set.boxes[i];
-                if (b.x0 > view.right() || b.x1 < view.x || b.y0 > view.bottom() || b.y1 < view.y) continue;
-                const int from = std::max(0, int(std::floor((b.y0 - view.y) * view.scale)) / kBand);
-                const int to = std::min(bands - 1, int(std::floor((b.y1 - view.y) * view.scale)) / kBand);
-                for (int k = from; k <= to; ++k) perBand[size_t(k)].push_back(uint32_t(shapes.size()));
-                shapes.push_back({&set, i, set.simplified(i, view.scale), g.color, of256(scene.fillAlpha(g))});
-            }
+            g.forRuns(c.first, end, [&](uint32_t first, uint32_t last) {
+                for (uint32_t i = first; i < last; ++i) {
+                    const Box& b = set.boxes[i];
+                    if (b.x0 > view.right() || b.x1 < view.x || b.y0 > view.bottom() || b.y1 < view.y) continue;
+                    const int from = std::max(0, int(std::floor((b.y0 - view.y) * view.scale)) / kBand);
+                    const int to = std::min(bands - 1, int(std::floor((b.y1 - view.y) * view.scale)) / kBand);
+                    for (int k = from; k <= to; ++k) perBand[size_t(k)].push_back(uint32_t(shapes.size()));
+                    shapes.push_back({&set, i, set.simplified(i, view.scale), g.color, of256(scene.fillAlpha(g))});
+                }
+            });
         }
     }
     parallelFor(bands, [&](int b) {

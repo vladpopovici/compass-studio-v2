@@ -2,13 +2,18 @@
 #include <QLabel>
 #include <QMainWindow>
 #include <QProgressBar>
+#include <QTimer>
 #include <filesystem>
 #include <string>
 
 #include "ui/annotation_panel.h"
 #include "ui/canvas.h"
 #include "ui/display_panel.h"
+#include "ui/edit_bar.h"
+#include "ui/editor.h"
+#include "ui/inspector.h"
 #include "ui/settings.h"
+#include "ui/tools.h"
 
 class QDockWidget;
 
@@ -34,6 +39,8 @@ public:
     Canvas* canvas() const { return canvas_; }
     AnnotationPanel* panel() const { return panel_; }
     DisplayPanel* display() const { return display_; }
+    Editor* editor() const { return editor_; }
+    Tools* tools() const { return tools_; }
 
 private:
     void buildMenus();
@@ -43,13 +50,21 @@ private:
     void chooseImage();
     void chooseAnnotation();
     void warn(const QString& text);
+    void layerMenu(const QPoint& at);
+    void say(const QString& text, bool error);
 
     const std::string device_;
     Settings settings_;
     Canvas* canvas_;
     AnnotationPanel* panel_;
     DisplayPanel* display_;
-    QDockWidget *dock_, *displayDock_;
+    Editor* editor_;
+    Tools* tools_;
+    EditBar* editBar_;
+    Inspector* inspector_;
+    QDockWidget *dock_, *displayDock_, *inspectorDock_;
+    QLabel* said_;  // over the slide
+    QTimer sayFor_;
     QLabel *cursorLabel_, *zoomLabel_, *rendererLabel_, *busyLabel_;
     QProgressBar* busyBar_;
     bool switching_ = false, cursorShown_ = false;

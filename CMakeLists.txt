@@ -38,6 +38,7 @@ add_library(compass_studio_core STATIC
   src/core/parallel.cpp
   src/image/zarr_pyramid.cpp src/image/tile_cache.cpp
   src/annot/polygon_set.cpp src/annot/annotation_store.cpp
+  src/annot/geometry.cpp src/annot/database.cpp src/annot/sidecar.cpp
   src/render/tile_plan.cpp src/render/marks.cpp src/render/cpu_renderer.cpp src/render/gpu_renderer.cpp)
 target_include_directories(compass_studio_core PUBLIC src
   PRIVATE ${blosc_SOURCE_DIR}/blosc ${earcut_SOURCE_DIR}/include)
@@ -46,7 +47,8 @@ target_link_libraries(compass_studio_core PUBLIC Qt6::Core Qt6::Gui Qt6::OpenGL 
 target_compile_options(compass_studio_core PRIVATE -Wall -Wextra)
 
 add_library(compass_studio_ui STATIC
-  src/ui/canvas.cpp src/ui/annotation_panel.cpp src/ui/image_dialog.cpp src/ui/settings.cpp src/ui/settings_dialog.cpp
+  src/ui/canvas.cpp src/ui/annotation_panel.cpp src/ui/editor.cpp src/ui/tools.cpp
+  src/ui/inspector.cpp src/ui/edit_bar.cpp src/ui/icons.cpp src/ui/image_dialog.cpp src/ui/settings.cpp src/ui/settings_dialog.cpp
   src/ui/display_panel.cpp src/ui/theme.cpp src/ui/main_window.cpp)
 target_link_libraries(compass_studio_ui PUBLIC compass_studio_core Qt6::Widgets Qt6::OpenGLWidgets)
 target_compile_options(compass_studio_ui PRIVATE -Wall -Wextra)

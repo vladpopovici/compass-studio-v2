@@ -5,6 +5,7 @@
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QMenuBar>
+#include <QMenu>
 #include <QMessageBox>
 #include <QSettings>
 #include <QStatusBar>
@@ -28,7 +29,9 @@ Canvas::Renderer rendererFor(const Settings& settings, const std::string& device
 
 MainWindow::MainWindow(const Settings& settings, const std::string& device)
     : device_(device), settings_(settings), canvas_(new Canvas(rendererFor(settings, device), this)), panel_(new AnnotationPanel(this)),
-      display_(new DisplayPanel), dock_(new QDockWidget(tr("Annotations"), this)), displayDock_(new QDockWidget(tr("Display"), this)),
+      display_(new DisplayPanel), editor_(new Editor(panel_, this)), tools_(new Tools(canvas_, panel_, editor_, this)),
+      editBar_(new EditBar(panel_, editor_, tools_, this)), inspector_(new Inspector(panel_, editor_)), dock_(new QDockWidget(tr("Annotations"), this)), displayDock_(new QDockWidget(tr("Display"), this)),
+      inspectorDock_(new QDockWidget(tr("Properties"), this)), said_(new QLabel(canvas_)),
       cursorLabel_(new QLabel), zoomLabel_(new QLabel), rendererLabel_(new QLabel),
       busyLabel_(new QLabel), busyBar_(new QProgressBar) {
     setWindowTitle("Compass Studio");
@@ -41,7 +44,23 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     displayDock_->setObjectName("display");
     displayDock_->setWidget(display_);
     addDockWidget(Qt::LeftDockWidgetArea, displayDock_);
-    resizeDocks({dock_}, {320}, Qt::Horizontal);
+    inspectorDock_->setObjectName("properties");
+    inspectorDock_->setWidget(inspector_);
+    addDockWidget(Qt::RightDockWidgetArea, inspectorDock_);
+    resizeDocks({dock_, inspectorDock_}, {320, 290}, Qt::Horizontal);
+    addToolBar(editBar_);
+    connect(editor_, &Editor::message, this, &MainWindow::say);
+    connect(tools_, &Tools::hint, this, [this](const QString& text) { say(text, false); });
+    connect(display_, &DisplayPanel::changed, this, [this](const SceneStyle& s) { tools_->setFilled(s.fill); });
+    panel_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(panel_, &QWidget::customContextMenuRequested, this, &MainWindow::layerMenu);
+    said_->setObjectName("message");
+    said_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    said_->setAutoFillBackground(true);
+    said_->setMargin(8);
+    said_->hide();
+    sayFor_.setSingleShot(true);
+    connect(&sayFor_, &QTimer::timeout, said_, &QWidget::hide);
     connect(display_, &DisplayPanel::changed, canvas_, &Canvas::setSceneStyle);
     display_->fillAction()->setChecked(QSettings().value("fillPolygons", true).toBool());
     connect(display_->fillAction(), &QAction::toggled, this, [](bool on) { QSettings().setValue("fillPolygons", on); });
@@ -94,6 +113,8 @@ void MainWindow::buildMenus() {
     file->addSeparator();
     file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
 
+    editBar_->fill(menuBar()->addMenu(tr("&Edit")));
+
     auto* viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu->addAction(tr("&Fit"), QKeySequence("0"), canvas_, &Canvas::fit);
     viewMenu->addAction(tr("&Actual pixels"), QKeySequence("1"), this, [this] {
@@ -112,10 +133,41 @@ void MainWindow::buildMenus() {
     viewMenu->addAction(panel);
     displayDock_->toggleViewAction()->setText(tr("&Display panel"));
     viewMenu->addAction(displayDock_->toggleViewAction());
+    inspectorDock_->toggleViewAction()->setText(tr("P&roperties panel"));
+    inspectorDock_->toggleViewAction()->setShortcut(QKeySequence("]"));
+    viewMenu->addAction(inspectorDock_->toggleViewAction());
+    editBar_->toggleViewAction()->setText(tr("&Editing tools"));
+    viewMenu->addAction(editBar_->toggleViewAction());
 
     auto* annotations = menuBar()->addMenu(tr("&Annotations"));
     annotations->addAction(tr("&Show all"), this, [this] { panel_->showAll(true); });
     annotations->addAction(tr("&Hide all"), QKeySequence("H"), this, [this] { panel_->showAll(false); });
+}
+
+void MainWindow::layerMenu(const QPoint& at) {
+    const auto layer = panel_->layerAt(at);
+    if (!layer) return;
+    QMenu menu(this);
+    const int n = editor_->unsaved(layer->key);
+    menu.addAction(tr("Save edits"), this, [&] { editor_->saveLayer(layer->key); })->setEnabled(n > 0);
+    menu.addAction(tr("Discard edits…"), this, [&] { editBar_->discardLayer(layer->key); })->setEnabled(n > 0);
+    menu.addSeparator();
+    menu.addAction(tr("New layer…"), this, [&] { editBar_->newLayer(layer->key); });
+    menu.exec(panel_->viewport()->mapToGlobal(at));
+}
+
+void MainWindow::say(const QString& text, bool error) {
+    if (error) qWarning("%s", qUtf8Printable(text));
+    QPalette p = palette();
+    p.setColor(QPalette::Window, error ? QColor("#6e1f24") : p.color(QPalette::ToolTipBase));
+    p.setColor(QPalette::WindowText, error ? QColor(Qt::white) : p.color(QPalette::ToolTipText));
+    said_->setPalette(p);
+    said_->setText(text);
+    said_->adjustSize();
+    said_->move((canvas_->width() - said_->width()) / 2, canvas_->height() - said_->height() - 16);
+    said_->raise();
+    said_->show();
+    sayFor_.start(error ? 6000 : 3000);
 }
 
 void MainWindow::warn(const QString& text) {
@@ -126,7 +178,10 @@ void MainWindow::warn(const QString& text) {
 bool MainWindow::openImage(const std::filesystem::path& path) {
     try {
         auto image = ZarrPyramid::open(path);
+        tools_->clear();
+        editor_->clear();
         panel_->clearStores();
+        inspector_->setMicronsPerPixel(image->micronsPerPixel());
         canvas_->setImage(std::move(image));
     } catch (const std::exception& e) {
         warn(QString::fromUtf8(e.what()));
@@ -152,7 +207,7 @@ bool MainWindow::openAnnotation(const std::filesystem::path& path) {
         QString name = toText(path.filename());
         if (name.endsWith(".ann.sqlite")) name.chop(int(qstrlen(".ann.sqlite")));
         if (const QString slide = toText(imagePath_.stem()) + "."; name.startsWith(slide)) name.remove(0, slide.size());
-        return panel_->addStore(std::move(store), name);
+        return editor_->open(std::move(store), name);
     } catch (const std::exception& e) {
         warn(QString::fromUtf8(e.what()));
         return false;

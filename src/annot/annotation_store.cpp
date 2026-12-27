@@ -1,93 +1,18 @@
 #include "annot/annotation_store.h"
 
-#include <sqlite3.h>
-
 #include <algorithm>
 #include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <thread>
 
+#include "annot/database.h"
+
 namespace cs {
 namespace {
 
 constexpr int kPolygon = 4;  // objects.type_code
 constexpr const char* kSuffix = ".ann.sqlite";
-
-std::string uriOf(const std::filesystem::path& path, const char* query) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string uri = "file:";
-    for (const unsigned char c : std::filesystem::absolute(path).string()) {
-        if (std::isalnum(c) || std::strchr("/-_.~", c)) uri += char(c);
-        else uri += {'%', hex[c >> 4], hex[c & 15]};
-    }
-    return uri + query;
-}
-
-class Database {
-public:
-    explicit Database(const std::filesystem::path& path) : name_(path.filename().string()) {
-        if (!tryOpen(uriOf(path, "?mode=ro"))) {
-            // a store in WAL mode in a folder that cannot be written needs this
-            sqlite3_close(db_);
-            if (!tryOpen(uriOf(path, "?mode=ro&immutable=1"))) {
-                const std::string why = sqlite3_errmsg(db_);
-                sqlite3_close(db_);
-                throw std::runtime_error(name_ + ": " + why);
-            }
-        }
-        sqlite3_exec(db_, "PRAGMA query_only = ON; PRAGMA mmap_size = 8589934592", nullptr, nullptr, nullptr);
-    }
-    ~Database() { sqlite3_close(db_); }
-    Database(const Database&) = delete;
-    Database& operator=(const Database&) = delete;
-
-    [[noreturn]] void fail() const { throw std::runtime_error(name_ + ": " + sqlite3_errmsg(db_)); }
-    sqlite3* get() const { return db_; }
-    const std::string& name() const { return name_; }
-
-private:
-    bool tryOpen(const std::string& uri) {
-        return sqlite3_open_v2(uri.c_str(), &db_, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nullptr) == SQLITE_OK &&
-               sqlite3_exec(db_, "SELECT 1 FROM sqlite_master", nullptr, nullptr, nullptr) == SQLITE_OK;
-    }
-    std::string name_;
-    sqlite3* db_ = nullptr;
-};
-
-class Query {
-public:
-    Query(const Database& db, const char* sql) : db_(db) {
-        if (sqlite3_prepare_v2(db.get(), sql, -1, &stmt_, nullptr) != SQLITE_OK) db.fail();
-    }
-    ~Query() { sqlite3_finalize(stmt_); }
-    Query(const Query&) = delete;
-    Query& operator=(const Query&) = delete;
-
-    Query& bind(int at, int64_t v) {
-        sqlite3_bind_int64(stmt_, at, v);
-        return *this;
-    }
-    bool next() {
-        const int rc = sqlite3_step(stmt_);
-        if (rc != SQLITE_ROW && rc != SQLITE_DONE) db_.fail();
-        return rc == SQLITE_ROW;
-    }
-    int64_t integer(int c) const { return sqlite3_column_int64(stmt_, c); }
-    double real(int c) const { return sqlite3_column_double(stmt_, c); }
-    std::string text(int c) const {
-        const auto* t = reinterpret_cast<const char*>(sqlite3_column_text(stmt_, c));
-        return t ? t : "";
-    }
-    std::span<const uint8_t> blob(int c) const {
-        const auto* p = static_cast<const uint8_t*>(sqlite3_column_blob(stmt_, c));
-        return {p, size_t(sqlite3_column_bytes(stmt_, c))};
-    }
-
-private:
-    const Database& db_;
-    sqlite3_stmt* stmt_ = nullptr;
-};
 
 template <class T>
 T take(std::span<const uint8_t>& from) {
@@ -123,24 +48,33 @@ AnnotationStore::AnnotationStore(std::filesystem::path path) : path_(std::move(p
     const Database db(path_);
     std::string version;
     for (Query q(db, "SELECT key, value FROM meta"); q.next();) {
-        const auto key = q.text(0);
-        if (key == "schema_version") version = q.text(1);
-        if (key == "image_width") width_ = std::atoi(q.text(1).c_str());
-        if (key == "image_height") height_ = std::atoi(q.text(1).c_str());
+        const auto key = q.textAt(0);
+        if (key == "schema_version") version = q.textAt(1);
+        if (key == "image_width") width_ = std::atoi(q.textAt(1).c_str());
+        if (key == "image_height") height_ = std::atoi(q.textAt(1).c_str());
     }
     if (version != "1") throw std::runtime_error(db.name() + ": not a COMPASS annotation store of version 1");
     for (Query q(db, "SELECT layer_id, name FROM layers ORDER BY layer_id"); q.next();)
-        layers_.push_back({q.integer(0), q.text(1), {}});
+        layers_.push_back({q.integerAt(0), q.textAt(1), {}});
     for (Query q(db, "SELECT layer_id, group_id, name FROM groups ORDER BY group_id"); q.next();)
         for (Layer& l : layers_)
-            if (l.id == q.integer(0)) l.groups.push_back({q.integer(1), q.text(2)});
+            if (l.id == q.integerAt(0)) l.groups.push_back({q.integerAt(1), q.textAt(2)});
 }
 
 std::vector<std::pair<int64_t, int64_t>> AnnotationStore::countObjects() const {
     const Database db(path_);
     std::vector<std::pair<int64_t, int64_t>> out;
     for (Query q(db, "SELECT group_id, count(*) FROM object_groups GROUP BY group_id"); q.next();)
-        out.emplace_back(q.integer(0), q.integer(1));
+        out.emplace_back(q.integerAt(0), q.integerAt(1));
+    return out;
+}
+
+std::optional<ObjectInfo> AnnotationStore::object(int64_t id) const { return readObject(Database(path_), id); }
+
+std::vector<std::string> AnnotationStore::attributes() const {
+    const Database db(path_);
+    std::vector<std::string> out;
+    for (Query q(db, "SELECT attr_name FROM scalar_attributes ORDER BY attr_name"); q.next();) out.push_back(q.textAt(0));
     return out;
 }
 
@@ -151,7 +85,7 @@ PolygonSetPtr AnnotationStore::loadPolygons(int64_t group) const {
         const Database db(path_);
         std::vector<int64_t> ids;
         Query q(db, "SELECT object_id FROM object_groups WHERE group_id = ? ORDER BY object_id");
-        for (q.bind(1, group); q.next();) ids.push_back(q.integer(0));
+        for (q.integer(group); q.next();) ids.push_back(q.integerAt(0));
         const size_t cores = std::max(1u, std::thread::hardware_concurrency() / 2);
         const size_t parts = std::clamp<size_t>(ids.size() / 20000, 1, std::min<size_t>(cores, 8));
         for (size_t p = 0; p < parts && !ids.empty(); ++p) from.push_back(ids[ids.size() * p / parts]);
@@ -171,11 +105,11 @@ PolygonSetPtr AnnotationStore::loadPolygons(int64_t group) const {
                         " FROM object_groups og CROSS JOIN objects o ON o.object_id = og.object_id"
                         " WHERE og.group_id = ? AND og.object_id >= ? AND og.object_id < ?");
                 auto& b = batches[p];
-                for (q.bind(1, group).bind(2, from[p]).bind(3, from[p + 1]); q.next();) {
-                    if (q.integer(1) != kPolygon) continue;
-                    appendPolygon(q.blob(6), b.rings);
-                    b.ids.push_back(q.integer(0));
-                    b.boxes.push_back({float(q.real(2)), float(q.real(3)), float(q.real(4)), float(q.real(5))});
+                for (q.integer(group).integer(from[p]).integer(from[p + 1]); q.next();) {
+                    if (q.integerAt(1) != kPolygon) continue;
+                    appendPolygon(q.blobAt(6), b.rings);
+                    b.ids.push_back(q.integerAt(0));
+                    b.boxes.push_back({float(q.realAt(2)), float(q.realAt(3)), float(q.realAt(4)), float(q.realAt(5))});
                     b.firstRing.push_back(b.rings.rings());
                 }
             } catch (...) {

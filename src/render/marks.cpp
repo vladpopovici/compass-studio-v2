@@ -12,6 +12,7 @@ namespace cs {
 
 long drawMarks(const Scene& scene, const View& view, uint32_t* pixels) {
     struct Part {
+        const GroupLayer* group;
         const PolygonSet* set;
         const PolygonSet::Chunk* chunk;
         uint32_t first;  // polygons from here to the end of the chunk are marks
@@ -29,7 +30,7 @@ long drawMarks(const Scene& scene, const View& view, uint32_t* pixels) {
                 (c.row + 1) * cell < view.y)
                 continue;
             const uint32_t shapes = g.polygons->countAtLeast(c, minArea);
-            if (shapes < c.count) cells[{c.row, c.col}].push_back({g.polygons.get(), &c, c.first + shapes, g.color});
+            if (shapes < c.count) cells[{c.row, c.col}].push_back({&g, g.polygons.get(), &c, c.first + shapes, g.color});
         }
     std::vector<std::pair<std::pair<int, int>, const std::vector<Part>*>> tasks;
     for (const auto& [at, parts] : cells) tasks.emplace_back(at, &parts);
@@ -49,12 +50,14 @@ long drawMarks(const Scene& scene, const View& view, uint32_t* pixels) {
 
         long n = 0;
         const auto forEach = [&](const Part& p, auto&& f) {
-            for (uint32_t i = p.first; i < p.chunk->first + p.chunk->count; ++i) {
-                const Box& b = p.set->boxes[i];
-                const int x = screen((double(b.x0) + b.x1) / 2, view.x, view.scale) - x0;
-                const int y = screen((double(b.y0) + b.y1) / 2, view.y, view.scale) - y0;
-                if (unsigned(x) < unsigned(w) && unsigned(y) < unsigned(h)) f(size_t(y) * w + x);
-            }
+            p.group->forRuns(p.first, p.chunk->first + p.chunk->count, [&](uint32_t from, uint32_t to) {
+                for (uint32_t i = from; i < to; ++i) {
+                    const Box& b = p.set->boxes[i];
+                    const int x = screen((double(b.x0) + b.x1) / 2, view.x, view.scale) - x0;
+                    const int y = screen((double(b.y0) + b.y1) / 2, view.y, view.scale) - y0;
+                    if (unsigned(x) < unsigned(w) && unsigned(y) < unsigned(h)) f(size_t(y) * w + x);
+                }
+            });
         };
         const auto& parts = *tasks[t].second;
         for (size_t p = 0; p < parts.size();) {

@@ -291,7 +291,7 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
     gl->glEnable(GL_PRIMITIVE_RESTART);
     gl->glPrimitiveRestartIndex(kRestart);
     gl->glEnable(GL_BLEND);
-    gl->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    gl->glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);  // the picture stays opaque
     const float minArea = float(scene.style.minShapeArea / (view.scale * view.scale));
     std::vector<GLsizei> lineCount, triangleCount;
     std::vector<const void*> lineAt, triangleAt;
@@ -318,10 +318,12 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
             if (c.box.x0 > view.right() || c.box.x1 < view.x || c.box.y0 > view.bottom() || c.box.y1 < view.y) continue;
             const uint32_t end = c.first + set.countAtLeast(c, minArea);
             if (end == c.first) continue;
-            shapes += end - c.first;
-            const size_t l0 = p.lineStart(c.first), l1 = p.lineStart(end), t0 = t.start[c.first], t1 = t.start[end];
-            lineCount.push_back(GLsizei(l1 - l0)), lineAt.push_back(reinterpret_cast<const void*>(l0 * 4));
-            if (t1 > t0) triangleCount.push_back(GLsizei(t1 - t0)), triangleAt.push_back(reinterpret_cast<const void*>(t0 * 4));
+            g.forRuns(c.first, end, [&](uint32_t from, uint32_t to) {
+                shapes += to - from;
+                const size_t l0 = p.lineStart(from), l1 = p.lineStart(to), t0 = t.start[from], t1 = t.start[to];
+                lineCount.push_back(GLsizei(l1 - l0)), lineAt.push_back(reinterpret_cast<const void*>(l0 * 4));
+                if (t1 > t0) triangleCount.push_back(GLsizei(t1 - t0)), triangleAt.push_back(reinterpret_cast<const void*>(t0 * 4));
+            });
         }
         if (lineCount.empty()) continue;
         const QVector4D color(channel(g.color, 16), channel(g.color, 8), channel(g.color, 0), scene.style.annotationOpacity);
@@ -338,7 +340,7 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
             gl->glEnable(GL_STENCIL_TEST);
             for (const uint32_t i : t.skipped) {
                 const Box& b = set.boxes[i];
-                if (set.areas[i] < minArea || b.x0 > view.right() || b.x1 < view.x || b.y0 > view.bottom() || b.y1 < view.y) continue;
+                if (set.areas[i] < minArea || g.isHidden(i) || b.x0 > view.right() || b.x1 < view.x || b.y0 > view.bottom() || b.y1 < view.y) continue;
                 const size_t at = p.lineStart(i);
                 gl->glBindVertexArray(p.array);
                 gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p.lines);

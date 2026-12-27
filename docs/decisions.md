@@ -64,6 +64,37 @@ outline that fades covers each pixel once, so it has an even colour.
 Panning 2.66M polygons with both at 50 %, same laptop: 13.6 ms between frames (p95), as
 at 100 %, on the CPU and the GPU. Drawing a frame takes 10 to 12 ms (p95).
 
+## D6. Editing works as in the browser version, on the same files
+
+`Sidecar` follows the browser version's decision D8: a layer is copied to the curation file
+on its first edit, each action is one logged batch with its inverse, undo stores the
+inverse, a layer can be reverted to its save point. The COMPASS file is never written.
+Checked with the browser version's own Python code on copies: equal copies of a layer, each
+undoes the other's edits, and the same rules for valid outlines (19,298 random polygons,
+no difference with shapely).
+
+- The polygons read stay in memory as they are. Changed objects are left out of them and
+  drawn from a small set of their own, so an edit does not touch the other millions.
+- What the mouse draws lies in a transparent widget over the slide, shown only when there
+  is something in it. The CPU picture below is kept, not redrawn.
+- Changes by other programs are looked for once a second.
+- A copy takes 18 to 19 s for 2.65M objects and about 1 GB; it can be cancelled.
+- "Discard edits" also restores an object that was changed and then deleted. Browser
+  version 0.5.0 leaves its changed shape.
+- Left out: the working-layer lock; point and line tools, until those are displayed.
+
+Same laptop, 2.66M polygons shown, canvas about 880 x 870:
+
+| | CPU | GPU |
+|---|---|---|
+| panning at -1.5, p95 between frames, nothing selected | 13.3 ms | 13.6 ms |
+| the same with 40 selected and 40 changed | 13.3 ms | 13.4 ms |
+| finding the object under a click, worst | 9.5 ms | 12.7 ms |
+| changing one object, until stored | 1 to 3 ms | 2 to 4 ms |
+| changing 40 objects | 24 ms | 23 ms |
+
+Not measured: thousands of changed objects, a curation file on a network drive.
+
 ## Measurements, 2026-12-27
 
 Laptop with integrated graphics (Ryzen 7 PRO 7840U, 8 cores, Radeon 780M), X11, canvas
@@ -92,7 +123,7 @@ On this laptop the GPU is no faster than the CPU with annotations shown (p50 9 a
 8 ms at -1.5); with the image alone it takes 0.8 against 2.5 ms.
 
 Not measured: a cold disk cache, larger windows, other machines (2 cores were simulated
-by pinning), Wayland, high-density screens, editing.
+by pinning), Wayland, high-density screens.
 
 ## Open
 
@@ -100,5 +131,5 @@ by pinning), Wayland, high-density screens, editing.
 - Smooth panning on slow machines: move the last picture and redraw annotations after.
 - Outline widths and smoothing (now 1 px, not smoothed); marks at the border of two
   cells take the group of either.
-- Reading the browser version's `.curation.sqlite` files, and editing.
+- Displaying and drawing points and lines.
 - Packaging.

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include <utility>
 
 #include "render/gpu_renderer.h"
 
@@ -35,6 +36,12 @@ protected:
     void paintEvent(QPaintEvent*) override {
         const auto start = std::chrono::steady_clock::now();
         const View view = canvas_->view();
+        // often only what lies on top of it has changed
+        if (!canvas_->stale_ && image_.width() == view.width && image_.height() == view.height) {
+            QPainter(this).drawImage(0, 0, image_);
+            return;
+        }
+        canvas_->stale_ = false;
         if (image_.width() != view.width || image_.height() != view.height)
             image_ = QImage(view.width, view.height, QImage::Format_RGB32);
         TilePlan plan;
@@ -97,10 +104,31 @@ private:
     std::unique_ptr<GpuRenderer> gpu_;
 };
 
+class Canvas::Overlay : public QWidget {
+public:
+    explicit Overlay(Canvas* c) : QWidget(c), canvas_(c) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (!canvas_->interactor_ || !canvas_->tiles_) return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        canvas_->interactor_->paint(p, canvas_->view(), devicePixelRatioF());
+    }
+
+private:
+    Canvas* canvas_;
+};
+
 Canvas::Canvas(Renderer renderer, QWidget* parent) : QWidget(parent), renderer_(renderer) {
     setMouseTracking(true);
     setMinimumSize(320, 240);
+    setFocusPolicy(Qt::ClickFocus);
     setCursor(Qt::OpenHandCursor);
+    overlay_ = new Overlay(this);
     setRenderer(renderer);
 }
 
@@ -113,7 +141,9 @@ void Canvas::setRenderer(Renderer renderer) {
     renderer_ = renderer;
     surface_ = renderer == Renderer::Gpu ? static_cast<QWidget*>(new GpuSurface(this)) : new CpuSurface(this);
     surface_->setGeometry(rect());
+    surface_->lower();  // under the overlay
     surface_->show();
+    stale_ = true;
 }
 
 void Canvas::setImage(std::shared_ptr<const ZarrPyramid> image) {
@@ -175,9 +205,37 @@ void Canvas::zoomBy(double steps, QPointF anchor) {
     emit viewChanged();
 }
 
-void Canvas::refresh() { surface_->update(); }
+void Canvas::refresh() {
+    stale_ = true;
+    surface_->update();
+    updateOverlay();
+}
 
-void Canvas::drawNow() { surface_->repaint(); }
+void Canvas::drawNow() {
+    stale_ = true;
+    surface_->repaint();
+}
+
+void Canvas::setInteractor(Interactor* interactor) {
+    interactor_ = interactor;
+    updateCursor();
+}
+
+void Canvas::setOverlayVisible(bool on) { overlay_->setVisible(on); }
+
+void Canvas::updateOverlay() {
+    if (overlay_->isVisible()) overlay_->update();
+}
+
+void Canvas::updateCursor() {
+    setCursor(press_ == Press::Pan && moved_ ? QCursor(Qt::ClosedHandCursor) : interactor_ ? interactor_->cursor() : QCursor(Qt::OpenHandCursor));
+}
+
+Point Canvas::toImage(QPointF position) const {
+    const View v = view();
+    const double ratio = devicePixelRatioF();
+    return {v.x + position.x() * ratio / v.scale, v.y + position.y() * ratio / v.scale};
+}
 
 QImage Canvas::grabFrame() {
     if (auto* gl = qobject_cast<QOpenGLWidget*>(surface_)) return gl->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
@@ -186,28 +244,55 @@ QImage Canvas::grabFrame() {
 
 void Canvas::resizeEvent(QResizeEvent*) {
     surface_->setGeometry(rect());
+    overlay_->setGeometry(rect());
+    stale_ = true;
     if (fitted_) fit();
 }
 
 void Canvas::mousePressEvent(QMouseEvent* e) {
-    if (e->button() != Qt::LeftButton) return;
-    dragFrom_ = e->position();
-    setCursor(Qt::ClosedHandCursor);
+    if (!tiles_ || (e->button() != Qt::LeftButton && e->button() != Qt::MiddleButton)) return;
+    if (press_ != Press::None && e->buttons() != e->button()) return;  // a second button (a lone one: the release was lost)
+    pressedAt_ = dragFrom_ = e->position();
+    moved_ = false;
+    const bool taken = e->button() == Qt::LeftButton && interactor_ && interactor_->press(toImage(e->position()), e->modifiers());
+    press_ = taken ? Press::Tool : Press::Pan;
+    if (e->button() == Qt::MiddleButton) moved_ = true;  // never a click
+    updateCursor();
 }
 
 void Canvas::mouseMoveEvent(QMouseEvent* e) {
     if (!tiles_) return;
-    const double ratio = devicePixelRatioF();
-    if (e->buttons() & Qt::LeftButton) {
+    // a hand is not perfectly still while it clicks
+    if (press_ != Press::None && !moved_ && (e->position() - pressedAt_).manhattanLength() > 3) moved_ = true, updateCursor();
+    const Point at = toImage(e->position());
+    if (press_ == Press::Pan && moved_) {
+        const double ratio = devicePixelRatioF();
         const QPointF d = e->position() - dragFrom_;
         dragFrom_ = e->position();
         setView(cx_ - d.x() * ratio / scale_, cy_ - d.y() * ratio / scale_, std::log2(scale_));
+    } else if (press_ == Press::Tool && moved_) {
+        interactor_->drag(at);
+    } else if (press_ == Press::None && interactor_) {
+        interactor_->hover(at, e->modifiers());
+        updateCursor();
     }
-    const View v = view();
-    emit cursorMoved(v.x + e->position().x() * ratio / v.scale, v.y + e->position().y() * ratio / v.scale);
+    emit cursorMoved(at.x, at.y);
 }
 
-void Canvas::mouseReleaseEvent(QMouseEvent*) { setCursor(Qt::OpenHandCursor); }
+void Canvas::mouseReleaseEvent(QMouseEvent* e) {
+    if (e->button() != Qt::LeftButton && e->button() != Qt::MiddleButton) return;
+    // first, because what follows can open a dialog
+    const Press was = std::exchange(press_, Press::None);
+    const bool moved = std::exchange(moved_, false);
+    if (interactor_ && was == Press::Tool) interactor_->release();
+    if (interactor_ && !moved && (was == Press::Tool || was == Press::Pan)) interactor_->click(toImage(pressedAt_), e->modifiers());
+    updateCursor();
+}
+
+void Canvas::mouseDoubleClickEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton && tiles_ && interactor_ && interactor_->doubleClick(toImage(e->position()))) press_ = Press::Swallowed;
+    else mousePressEvent(e);
+}
 
 void Canvas::wheelEvent(QWheelEvent* e) {
     zoomBy(e->angleDelta().y() / 120.0 / 3, e->position());  // three notches per pyramid level

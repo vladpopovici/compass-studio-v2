@@ -9,7 +9,10 @@
 #include <filesystem>
 #include <random>
 
+#include <QJsonDocument>
+
 #include "annot/annotation_store.h"
+#include "annot/sidecar.h"
 #include "core/parallel.h"
 #include "render/cpu_renderer.h"
 
@@ -230,6 +233,122 @@ void storeIsReadWithoutChangingIt() {
     std::filesystem::remove_all(folder);
 }
 
+cs::Geometry polygon(std::vector<std::vector<cs::Point>> rings) { return {cs::Geometry::Type::Polygon, std::move(rings)}; }
+std::vector<cs::Point> box(double x0, double y0, double x1, double y1) { return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, {x0, y0}}; }
+
+void geometriesAreChecked() {
+    using cs::problem;
+    const auto shell = box(0, 0, 100, 100);
+    CHECK(problem(polygon({shell})).empty());
+    CHECK(problem(polygon({shell, box(10, 10, 20, 20), box(30, 10, 40, 20)})).empty());
+    CHECK(!problem(polygon({{{0, 0}, {10, 10}, {10, 0}, {0, 10}, {0, 0}}})).empty());           // bow tie
+    CHECK(!problem(polygon({{{0, 0}, {10, 0}, {0, 0}}})).empty());                              // two points
+    CHECK(!problem(polygon({{{0, 0}, {5, 0}, {10, 0}, {0, 0}}})).empty());                      // no area
+    CHECK(!problem(polygon({{{0, 0}, {10, 0}, {10, 10}, {10, 5}, {0, 10}, {0, 0}}})).empty());  // runs back over itself
+    CHECK(!problem(polygon({shell, box(90, 10, 110, 20)})).empty());                            // hole over the edge
+    CHECK(!problem(polygon({shell, box(200, 10, 210, 20)})).empty());                           // hole outside
+    CHECK(!problem(polygon({shell, box(10, 10, 50, 50), box(20, 20, 30, 30)})).empty());        // hole in a hole
+    CHECK(!problem(polygon({shell, box(0, 10, 10, 20)})).empty());                              // shares a side
+    CHECK(problem(polygon({shell, {{0, 50}, {10, 40}, {10, 60}, {0, 50}}})).empty());           // touches in one point
+    CHECK(!problem(polygon({shell, {{0, 50}, {50, 0}, {60, 60}, {0, 50}}})).empty());           // in two: cuts off a corner
+
+    const auto g = polygon({shell, box(10, 10, 20, 20)});
+    CHECK(g.area() == 9900 && g.length() == 440 && g.bounds().centre() == (cs::Point{50, 50}));
+    CHECK(cs::inside(g, {5, 5}) && !cs::inside(g, {15, 15}) && !cs::inside(g, {-1, 5}));
+    CHECK(cs::fromWkb(cs::toWkb(g)) == g && cs::fromJson(cs::toJson(g)) == g);
+    CHECK(cs::clean(polygon({{{0, 0}, {0, 0}, {9, 0}, {9, 9}, {9, 9}}})) == polygon({{{0, 0}, {9, 0}, {9, 9}, {0, 0}}}));
+    std::vector<cs::Point> dense;
+    for (int i = 0; i <= 400; ++i) dense.push_back(i < 100 ? cs::Point{double(i), 0} : i < 200 ? cs::Point{100, i - 100.} : i < 300 ? cs::Point{300. - i, 100} : cs::Point{0, 400. - i});
+    CHECK(cs::simplifyRing(dense, 0.5).size() == 5);
+}
+
+void editsGoToTheSidecar() {
+    const auto folder = std::filesystem::temp_directory_path() / ("compass-studio-edit-" + std::to_string(getpid()));
+    std::filesystem::create_directories(folder);
+    const auto path = folder / "s.ann.sqlite";
+    {
+        { cs::Sidecar made(folder / "made.curation.sqlite", folder / "none"); }  // has the schema of a store
+        sqlite3* db = nullptr;
+        sqlite3_open((folder / "made.curation.sqlite").c_str(), &db);
+        const auto wkb = cs::toWkb(polygon({box(0, 0, 10, 10)}));
+        std::string hex;
+        for (const uint8_t b : wkb) hex += "0123456789abcdef"[b >> 4], hex += "0123456789abcdef"[b & 15];
+        sqlite3_exec(db, ("PRAGMA journal_mode = DELETE;"
+                          "INSERT INTO layers VALUES(1,'cells'),(2,'other'); INSERT INTO groups VALUES(1,1,'a'),(2,1,'b'),(3,2,'c');"
+                          "INSERT INTO objects SELECT value, 4, NULL, x'" + hex + "', NULL, 0, 0, 10, 10 FROM json_each('[5,6,7,8]');"
+                          "INSERT INTO object_groups VALUES(5,1),(6,1),(7,2),(8,3);"
+                          "INSERT INTO scalar_attributes VALUES(1,'size'),(2,'odd');"
+                          "INSERT INTO object_scalar_sparse VALUES(5, x'0100000002000000', x'000020400000c07f');"  // 2.5, NaN
+                          "DELETE FROM meta WHERE key LIKE 'cs%'").c_str(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+    }
+    std::filesystem::rename(folder / "made.curation.sqlite", path);
+    const auto before = std::filesystem::last_write_time(path);
+    CHECK(cs::Sidecar::find(path).empty());
+    CHECK(cs::Sidecar::defaultPath("/x/my slide.a.ann.sqlite") == "/x/my-slide.a.curation.sqlite");
+
+    cs::Sidecar s(cs::Sidecar::defaultPath(path), path);
+    CHECK(cs::Sidecar::find(path) == s.path() && s.revision() == 0);
+    const int64_t layer = s.fork(1);
+    CHECK(s.revision() == 1 && s.forks().at(1) == layer && s.unsaved(layer).empty());
+    const cs::AnnotationStore view(s.path());
+    CHECK(view.layers().size() == 1 && view.layers()[0].name == "cells" && view.layers()[0].groups.size() == 2);
+    const int64_t a = view.layers()[0].groups[0].id, b = view.layers()[0].groups[1].id;
+    CHECK(view.loadPolygons(a)->size() == 2 && view.loadPolygons(b)->size() == 1 && !s.object(8));
+    CHECK(s.object(5)->values.at("size") == 2.5 && std::isnan(s.object(5)->values.at("odd")));
+
+    const auto json = [](const char* text) { return QJsonDocument::fromJson(text).object(); };
+    const QJsonObject shape = cs::toJson(polygon({box(100, 100, 120, 130)}));
+    const auto done = s.apply({QJsonObject{{"op", "create"}, {"group_id", qint64(b)}, {"geometry", shape}, {"values", json(R"({"new": 1})")}},
+                               QJsonObject{{"op", "update_geometry"}, {"object_id", 5}, {"geometry", shape}},
+                               QJsonObject{{"op", "move"}, {"object_id", 5}, {"group_id", qint64(b)}},
+                               QJsonObject{{"op", "update_attributes"}, {"object_id", 5}, {"values", json(R"({"size": null, "x": 3})")}},
+                               QJsonObject{{"op", "delete"}, {"object_id", 5}}, QJsonObject{{"op", "delete"}, {"object_id", 6}}}, "me");
+    CHECK(done.created == std::vector<int64_t>{cs::Sidecar::kNewIds});
+    CHECK(!s.object(5) && !s.object(6) && s.object(done.created[0])->values.at("new") == 1 && s.object(done.created[0])->group == b);
+    CHECK(view.loadPolygons(b)->size() == 2 && s.unsaved(layer) == std::set<int64_t>{2});
+    // the inverse, once stored, restores everything
+    s.apply(s.entry(2)->inverse, "me:undo:2");
+    CHECK(!s.object(done.created[0]) && s.object(5)->group == a && s.object(5)->geometry == polygon({box(0, 0, 10, 10)}));
+    CHECK(s.object(5)->values.size() == 2 && s.object(5)->values.at("size") == 2.5 && std::isnan(s.object(5)->values.at("odd")));
+
+    // all or nothing
+    try {
+        s.apply({QJsonObject{{"op", "delete"}, {"object_id", 5}},
+                 QJsonObject{{"op", "create"}, {"group_id", qint64(a)}, {"geometry", cs::toJson(polygon({{{0, 0}, {9, 9}, {9, 0}, {0, 9}, {0, 0}}}))}}}, "me");
+        CHECK(!"a crossing outline was saved");
+    } catch (const std::runtime_error&) {
+    }
+    CHECK(s.object(5) && s.revision() == 3);
+
+    // changed, then deleted, then discarded: as at the save point
+    s.save(layer);
+    s.apply({QJsonObject{{"op", "update_geometry"}, {"object_id", 5}, {"geometry", shape}}}, "me");
+    s.apply({QJsonObject{{"op", "delete"}, {"object_id", 5}}}, "me");
+    CHECK(s.unsaved(layer).size() == 2);
+    std::vector<int64_t> reverted;
+    s.discard(layer, [](const auto&) { return QString("me"); }, &reverted);
+    CHECK(reverted.size() == 2 && reverted[0] > reverted[1] && s.unsaved(layer).empty());
+    CHECK(s.object(5)->geometry == polygon({box(0, 0, 10, 10)}));
+
+    const int64_t mine = s.createLayer("mine", {"x", "y"});
+    CHECK(mine > layer && s.fork(2) > mine && s.object(8));
+    for (const auto& attempt : {std::function<void()>([&] { s.fork(1); }), std::function<void()>([&] { s.createLayer("mine", {"x"}); }),
+                                std::function<void()>([&] { cs::Sidecar(s.path(), folder / "another.ann.sqlite"); })}) {
+        try {
+            attempt();
+            CHECK(!"should have been refused");
+        } catch (const std::runtime_error&) {
+        }
+    }
+    // a second program changes the file
+    const int64_t version = s.dataVersion();
+    cs::Sidecar(s.path(), path).apply({QJsonObject{{"op", "delete"}, {"object_id", 7}}}, "other");
+    CHECK(s.dataVersion() != version && !s.object(7));
+    CHECK(std::filesystem::last_write_time(path) == before);
+    std::filesystem::remove_all(folder);
+}
+
 }  // namespace
 
 int main() {
@@ -239,6 +358,8 @@ int main() {
     mostFrequentGroupWins();
     simplifiedOutlinesStayClose();
     storeIsReadWithoutChangingIt();
+    geometriesAreChecked();
+    editsGoToTheSidecar();
     std::printf(failures ? "%d check(s) failed\n" : "all passed\n", failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

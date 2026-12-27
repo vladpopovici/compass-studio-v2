@@ -1,13 +1,26 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "annot/geometry.h"
 #include "annot/polygon_set.h"
 
 namespace cs {
+
+/// One object with everything the store knows about it.
+struct ObjectInfo {
+    int64_t id = 0;
+    int type = 4;  // objects.type_code
+    std::optional<std::string> name;
+    int64_t layer = 0, group = 0;
+    Geometry geometry;
+    std::map<std::string, double> values;
+};
 
 /// A COMPASS annotation store (SQLite, schema version 1), opened read-only.
 /// Opening reads only the names of layers and groups; objects are read per group.
@@ -39,6 +52,10 @@ public:
     /// The polygons of a group, read on several threads. Other object types are
     /// left out in this version. Call it from a background thread.
     PolygonSetPtr loadPolygons(int64_t group) const;
+
+    std::optional<ObjectInfo> object(int64_t id) const;
+    /// Names of all attributes, sorted.
+    std::vector<std::string> attributes() const;
 
 private:
     std::filesystem::path path_;
