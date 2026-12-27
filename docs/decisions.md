@@ -3,6 +3,9 @@
 The native version. The browser version keeps its own log; a decision there does not
 bind this one. First entry 2026-12-27.
 
+Since 2026-12-27 new features go here only; the browser version is in maintenance mode
+(chosen by the owner).
+
 ## Requirements (owner, 2026-12-27)
 
 - Everything the browser version does, with the same image format, annotations and
@@ -80,7 +83,7 @@ no difference with shapely).
 - Changes by other programs are looked for once a second.
 - A copy takes 18 to 19 s for 2.65M objects and about 1 GB; it can be cancelled.
 - "Discard edits" also restores an object that was changed and then deleted. Browser
-  version 0.5.0 leaves its changed shape.
+  version 0.5.0 leaves its changed shape (fixed there after 0.5.0).
 - Left out: the working-layer lock; point and line tools, until those are displayed.
 
 Same laptop, 2.66M polygons shown, canvas about 880 x 870:
