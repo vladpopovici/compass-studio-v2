@@ -217,6 +217,15 @@ void Editor::setTarget(int group) {
     emit changed();
 }
 
+void Editor::selectAll(const std::vector<ObjectRef>& objects) {
+    selection_.clear();
+    for (const auto& ref : objects)
+        if (auto s = look(ref)) selection_.push_back(std::move(*s));
+    if (!selection_.empty()) target_ = selection_.back().group;
+    emit selectionChanged();
+    emit changed();
+}
+
 std::vector<QString> Editor::attributes() const {
     std::set<QString> names;
     for (const auto& selected : selection_) {

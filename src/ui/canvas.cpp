@@ -247,6 +247,7 @@ void Canvas::resizeEvent(QResizeEvent*) {
     overlay_->setGeometry(rect());
     stale_ = true;
     if (fitted_) fit();
+    emit resized();
 }
 
 void Canvas::mousePressEvent(QMouseEvent* e) {

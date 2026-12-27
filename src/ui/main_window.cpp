@@ -31,8 +31,8 @@ Canvas::Renderer rendererFor(const Settings& settings, const std::string& device
 MainWindow::MainWindow(const Settings& settings, const std::string& device)
     : device_(device), settings_(settings), canvas_(new Canvas(rendererFor(settings, device), this)), panel_(new AnnotationPanel(this)),
       display_(new DisplayPanel), editor_(new Editor(panel_, this)), tools_(new Tools(canvas_, panel_, editor_, this)),
-      editBar_(new EditBar(panel_, editor_, tools_, this)), inspector_(new Inspector(panel_, editor_)), dock_(new QDockWidget(tr("Annotations"), this)), displayDock_(new QDockWidget(tr("Display"), this)),
-      inspectorDock_(new QDockWidget(tr("Properties"), this)), said_(new QLabel(canvas_)),
+      editBar_(new EditBar(panel_, editor_, tools_, this)), inspector_(new Inspector(panel_, editor_)), map_(new OverviewMap(canvas_)), list_(new ObjectList(panel_, editor_, canvas_)), scaleBar_(new ScaleBar(canvas_)), dock_(new QDockWidget(tr("Annotations"), this)), displayDock_(new QDockWidget(tr("Display"), this)),
+      inspectorDock_(new QDockWidget(tr("Properties"), this)), listDock_(new QDockWidget(tr("Objects"), this)), said_(new QLabel(canvas_)),
       cursorLabel_(new QLabel), zoomLabel_(new QLabel), rendererLabel_(new QLabel),
       busyLabel_(new QLabel), busyBar_(new QProgressBar) {
     setWindowTitle("Compass Studio");
@@ -53,6 +53,11 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     inspectorDock_->setObjectName("properties");
     inspectorDock_->setWidget(inspector_);
     addDockWidget(Qt::RightDockWidgetArea, inspectorDock_);
+    listDock_->setObjectName("objectList");
+    listDock_->setWidget(list_);
+    addDockWidget(Qt::RightDockWidgetArea, listDock_);
+    listDock_->hide();
+    connect(list_, &ObjectList::message, this, &MainWindow::say);
     resizeDocks({dock_, inspectorDock_}, {320, 290}, Qt::Horizontal);
     addToolBar(editBar_);
     connect(editor_, &Editor::message, this, &MainWindow::say);
@@ -61,6 +66,7 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     panel_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(panel_, &QWidget::customContextMenuRequested, actions_, &AnnotationActions::contextMenu);
     connect(actions_, &AnnotationActions::message, this, &MainWindow::say);
+    connect(canvas_, &Canvas::resized, this, [this] { map_->place(), scaleBar_->place(); });
     said_->setObjectName("message");
     said_->setAttribute(Qt::WA_TransparentForMouseEvents);
     said_->setAutoFillBackground(true);
@@ -137,17 +143,34 @@ void MainWindow::buildMenus() {
     panel->setShortcut(QKeySequence("["));
     viewMenu->addAction(display_->fillAction());
     viewMenu->addSeparator();
+    const auto toggle = [&](const QString& text, const char* key, const char* setting, QWidget* what) {
+        auto* a = viewMenu->addAction(text);
+        a->setCheckable(true);
+        a->setShortcut(QKeySequence(key));
+        a->setChecked(QSettings().value(setting, true).toBool());
+        what->setVisible(a->isChecked());
+        connect(a, &QAction::toggled, what, [=](bool on) { what->setVisible(on), QSettings().setValue(setting, on); });
+    };
+    toggle(tr("Overview &map"), "N", "overviewMap", map_);
+    toggle(tr("&Scale bar"), "", "scaleBar", scaleBar_);
+    viewMenu->addSeparator();
     viewMenu->addAction(panel);
     displayDock_->toggleViewAction()->setText(tr("&Display panel"));
     viewMenu->addAction(displayDock_->toggleViewAction());
     inspectorDock_->toggleViewAction()->setText(tr("P&roperties panel"));
     inspectorDock_->toggleViewAction()->setShortcut(QKeySequence("]"));
     viewMenu->addAction(inspectorDock_->toggleViewAction());
+    listDock_->toggleViewAction()->setText(tr("O&bjects list"));
+    listDock_->toggleViewAction()->setShortcut(QKeySequence("B"));
+    viewMenu->addAction(listDock_->toggleViewAction());
     editBar_->toggleViewAction()->setText(tr("&Editing tools"));
     viewMenu->addAction(editBar_->toggleViewAction());
 
     auto* annotations = menuBar()->addMenu(tr("&Annotations"));
     actions_->fill(annotations);
+    annotations->addSeparator();
+    annotations->addAction(tr("&Next object of the list"), QKeySequence("F3"), this, [this] { list_->step(1); });
+    annotations->addAction(tr("&Previous object of the list"), QKeySequence("Shift+F3"), this, [this] { list_->step(-1); });
     annotations->addSeparator();
     annotations->addAction(tr("Show all"), this, [this] { panel_->showAll(true); });
     annotations->addAction(tr("&Hide all"), QKeySequence("H"), this, [this] { panel_->showAll(false); });
@@ -197,7 +220,8 @@ bool MainWindow::openImage(const std::filesystem::path& path) {
         editor_->clear();
         panel_->clearStores();
         inspector_->setMicronsPerPixel(image->micronsPerPixel());
-        canvas_->setImage(std::move(image));
+        canvas_->setImage(image);
+        map_->setImage(std::move(image));
     } catch (const std::exception& e) {
         warn(QString::fromUtf8(e.what()));
         return false;

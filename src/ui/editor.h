@@ -33,6 +33,8 @@ public:
     void close(int source);
     void clear();
     bool isOwn(int source) const;
+    /// Grows with every edit shown.
+    int64_t revision(int source) const { return sources_.at(source).applied; }
     std::filesystem::path pathOf(int source) const { return sources_.at(source).store->path(); }
     /// Everything of a store and its edits in one new database, made in the background
     /// behind a progress window. False when it failed or was cancelled.
@@ -40,6 +42,7 @@ public:
 
     const std::vector<Selected>& selection() const { return selection_; }
     void select(std::optional<ObjectRef> object, bool toggle = false);
+    void selectAll(const std::vector<ObjectRef>& objects);
     void deselect(ObjectRef object);
 
     /// Group (a key of the panel) that new objects go into; -1: none.

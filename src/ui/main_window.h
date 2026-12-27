@@ -13,6 +13,8 @@
 #include "ui/edit_bar.h"
 #include "ui/editor.h"
 #include "ui/inspector.h"
+#include "ui/map_widgets.h"
+#include "ui/object_list.h"
 #include "ui/settings.h"
 #include "ui/tools.h"
 
@@ -36,6 +38,7 @@ public:
     void apply(const Settings& settings);
     /// True while annotations are read or prepared, or the renderer is being changed.
     bool busy() const { return switching_ || panel_->busy(); }
+    ObjectList* list() const { return list_; }
 
     Canvas* canvas() const { return canvas_; }
     AnnotationPanel* panel() const { return panel_; }
@@ -65,7 +68,10 @@ private:
     EditBar* editBar_;
     Inspector* inspector_;
     AnnotationActions* actions_;
-    QDockWidget *dock_, *displayDock_, *inspectorDock_;
+    OverviewMap* map_;
+    ObjectList* list_;
+    ScaleBar* scaleBar_;
+    QDockWidget *dock_, *displayDock_, *inspectorDock_, *listDock_;
     QLabel* said_;  // over the slide
     QTimer sayFor_;
     QLabel *cursorLabel_, *zoomLabel_, *rendererLabel_, *busyLabel_;

@@ -3,6 +3,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QPushButton>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -662,6 +663,74 @@ private slots:
         QVERIFY(panel->topLevelItemCount() == 2 && panel->stores().size() == 2);
         // and again, as any other
         QVERIFY(e.w.openAnnotation(path.toStdString()) && panel->stores()[2].own);
+    }
+
+    void objectsAreListedAndReviewed() {
+        Editing e;
+        auto* list = e.w.list();
+        auto* table = list->findChild<QTableView*>("objects");
+        QCOMPARE(list->count(), 0);  // nothing is read while it is closed
+        action(e.w, "Objects list")->trigger();
+        QTRY_COMPARE(list->count(), 3);
+        const auto text = [&](int row, int column) { return table->model()->index(row, column).data().toString(); };
+        QVERIFY(text(0, 0) == "cell 5  (5)" && text(2, 1) == "b" && table->model()->columnCount() == 2);
+        // by group, then by value
+        auto *group = list->findChild<QComboBox*>("listGroup"), *attribute = list->findChild<QComboBox*>("listAttribute"), *test = list->findChild<QComboBox*>("listTest");
+        const auto choose = [](QComboBox* box, int i) { box->setCurrentIndex(i), emit box->activated(i); };
+        choose(group, 1);
+        QTRY_COMPARE(list->count(), 2);
+        choose(group, 0);
+        QTRY_COMPARE(list->count(), 3);
+        choose(attribute, attribute->findText("size"));
+        QTRY_COMPARE(table->model()->columnCount(), 3);
+        QCOMPARE(text(0, 2), QLocale().toString(2.5));
+        auto* value = list->findChild<QLineEdit*>("listValue");
+        choose(test, 1);
+        value->setFocus();
+        QTest::keyClicks(value, "2");
+        QTest::keyClick(value, Qt::Key_Return);
+        QTRY_COMPARE(list->count(), 1);
+        choose(test, 0);
+        QTRY_COMPARE(list->count(), 3);
+        // step by step, with the slide following
+        e.key(Qt::Key_F3);
+        QCOMPARE(e.ids(), std::vector<int64_t>{5});
+        e.key(Qt::Key_F3), e.key(Qt::Key_F3);
+        QCOMPARE(e.ids(), std::vector<int64_t>{7});
+        const auto v = e.w.canvas()->view();
+        QVERIFY(std::abs(v.x + v.width / v.scale / 2 - 450) < 1 && std::abs(v.y + v.height / v.scale / 2 - 450) < 1);
+        e.key(Qt::Key_F3);
+        QCOMPARE(e.ids(), std::vector<int64_t>{7});
+        e.key(Qt::Key_F3, Qt::ShiftModifier);
+        QCOMPARE(e.ids(), std::vector<int64_t>{6});
+        // deleting one goes on with the next
+        e.answer(true);
+        e.key(Qt::Key_Delete);
+        QTRY_COMPARE(list->count(), 2);
+        e.key(Qt::Key_F3);
+        QCOMPARE(e.ids(), std::vector<int64_t>{7});
+        // several in the table are several on the slide
+        table->selectAll();
+        QCOMPARE(e.ids().size(), 2);
+        e.w.editor()->close(e.w.panel()->stores()[0].source);
+        QTRY_COMPARE(list->count(), 0);
+    }
+
+    void overviewMapMovesTheSlide() {
+        Editing e;
+        auto* map = e.w.findChild<QWidget*>("overview");
+        QVERIFY(map->isVisible() && map->height() == 192 && map->width() == 150);  // of 900 by 700, tall
+        const auto zoom = e.w.canvas()->view().scale;
+        QTest::mouseClick(map, Qt::LeftButton, {}, QPoint(map->width() / 2, map->height() / 2));
+        const auto v = e.w.canvas()->view();
+        QVERIFY(std::abs(v.x + v.width / v.scale / 2 - 350) < 8 && std::abs(v.y + v.height / v.scale / 2 - 450) < 8 && v.scale == zoom);
+        QVERIFY(e.ids().empty());
+        action(e.w, "Overview map")->trigger();
+        QVERIFY(!map->isVisible());
+        action(e.w, "Overview map")->trigger();
+        QCOMPARE(cs::ScaleBar::roundLength(730), 500.);
+        QCOMPARE(cs::ScaleBar::roundLength(0.21), 0.2);
+        QCOMPARE(cs::ScaleBar::roundLength(100), 100.);
     }
 
     void measuringStoresNothing() {

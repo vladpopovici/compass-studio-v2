@@ -15,6 +15,7 @@
 
 #include "annot/annotation_store.h"
 #include "annot/geojson.h"
+#include "annot/object_scan.h"
 #include "annot/sidecar.h"
 #include "core/parallel.h"
 #include "render/cpu_renderer.h"
@@ -499,9 +500,39 @@ void geoJsonGoesOutAndIn() {
     std::filesystem::remove_all(folder);
 }
 
+void objectsAreScanned() {
+    const auto path = std::filesystem::temp_directory_path() / ("compass-studio-scan-" + std::to_string(getpid()) + ".ann.sqlite");
+    cs::Sidecar::create(path, "x", {});
+    std::vector<cs::Sidecar::NewObject> objects;
+    const int n = 50000;  // enough for several threads
+    for (int i = 0; i < n; ++i) {
+        cs::Sidecar::NewObject o{size_t(i % 3), {cs::Geometry::Type::Point, {{{double(i), 1}}}}, {}, {{"other", i}}};
+        if (i % 2) o.values["v"] = i / 10.;
+        objects.push_back(std::move(o));
+    }
+    cs::Sidecar(path).createLayer("l", {"a", "b", "c"}, objects);
+    const auto layer = cs::AnnotationStore(path).layers()[0];
+    const int64_t a = layer.groups[0].id, c = layer.groups[2].id;
+    using Test = cs::ObjectFilter::Test;
+    const auto every = cs::scanObjects(path, {{a, c}, "", Test::None, 0});
+    CHECK(int(every.size()) == (n + 2) / 3 + n / 3 && every[0].id == 0 && every[1].id == 2 && every[1].group == 1 && std::isnan(every[0].value));
+    auto rows = cs::scanObjects(path, {{a, c}, "v", Test::None, 0});
+    CHECK(rows.size() == every.size());
+    for (const auto& r : rows) CHECK(r.id % 3 == (r.group ? 2 : 0) && (r.id % 2 ? r.value == float(r.id / 10.) : std::isnan(r.value)));
+    cs::sortObjects(rows, cs::ObjectOrder::Value, true);
+    CHECK(rows[0].value > rows[1].value && std::isnan(rows.back().value) && !std::isnan(rows[rows.size() / 3].value));
+    CHECK(cs::scanObjects(path, {{a}, "v", Test::Equal, 0.9}).size() == 1);  // stored with fewer digits
+    for (const auto& r : cs::scanObjects(path, {{c}, "v", Test::AtMost, 100})) CHECK(r.value <= 100);
+    CHECK(cs::scanObjects(path, {{a}, "none such", Test::AtLeast, 1}).empty() && cs::scanObjects(path, {{}, "v", Test::None, 0}).empty());
+    std::atomic<bool> cancel = true;
+    CHECK(refusal([&] { cs::scanObjects(path, {{a}, "v", Test::None, 0}, &cancel); }) == "cancelled");
+    std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int main() {
+    objectsAreScanned();
     geoJsonGoesOutAndIn();
     linesAndPointsAreDrawn();
     databasesAreMadeAndEditedDirectly();
