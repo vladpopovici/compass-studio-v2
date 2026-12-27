@@ -98,6 +98,50 @@ Same laptop, 2.66M polygons shown, canvas about 880 x 870:
 
 Not measured: thousands of changed objects, a curation file on a network drive.
 
+## D7. Origin decides how a database is edited (chosen by the owner, 2026-12-28)
+
+A database made in Compass Studio is edited in place. One of COMPASS is never written:
+its edits go to the curation file, as in D6. The mark is `cs_own` in the table `meta`,
+so a file keeps its role when it is moved or renamed. The panel shows "editable" or
+"read-only" beside each name.
+
+Rejected: always a copy (two files for one's own work), always in place (COMPASS results
+could be damaged), asking each time.
+
+- Files made here have the schema of COMPASS plus the tables of the curation file, so
+  saving, undo and the history work the same. New databases are named
+  `<slide>.<name>.ann.sqlite`, which File > Load all annotations finds.
+- "Save" is a save point; every edit is stored at once. "Save as new database" writes a
+  complete file beside the target and renames it when it is finished; it never replaces
+  a file.
+- Deleting a layer or a group is not undone: its log entry has no inverse, and the undo
+  history of that database ends there. The application asks first.
+- A move between two databases creates first and deletes after, and is one step to undo.
+  A moved object gets a new number.
+- If the browser version was used on a database made here, its curation file is reported
+  but not shown.
+
+## D8. Points and lines
+
+A group holds up to three sets: polygons, lines and points, drawn in this order over all
+groups, and picked in the opposite order. Points have a fixed size on the screen, 9 px
+or less, and become single pixels far out. Lines are two pixels wide. With transparent
+annotations, lines of one group that cross are darker where they cross on the CPU, not
+on the GPU. Circles and point sets are left out.
+
+## D9. The objects list reads ids, not objects
+
+The scan keeps 16 bytes per object (number, group, one value); names are read when a row
+is seen. It filters and sorts on background threads. After an edit the list is read again
+by itself if the last reading took under 0.7 s, otherwise it offers a button.
+
+## D10. One package with its own Qt
+
+A `.deb` with the Qt it was built with, in `/usr/lib/compass-studio-v2`, because
+distributions have older versions. Rejected: AppImage (needs another tool, and FUSE on
+the target), Flatpak (files outside the sandbox need permissions). Licence: MIT, as the
+browser version.
+
 ## Measurements, 2026-12-27
 
 Laptop with integrated graphics (Ryzen 7 PRO 7840U, 8 cores, Radeon 780M), X11, canvas
@@ -128,11 +172,32 @@ On this laptop the GPU is no faster than the CPU with annotations shown (p50 9 a
 Not measured: a cold disk cache, larger windows, other machines (2 cores were simulated
 by pinning), Wayland, high-density screens.
 
+## Measurements, 2026-12-28
+
+D7 to D10 against the version before them; same laptop, slide, store of 2.66M polygons
+and settings, two runs each.
+
+- CPU: no difference beyond the spread of the runs (panning 13.6 to 13.9 ms p95 before
+  and after, store shown after 0.9 s both).
+- GPU: the overview map and scale bar first cost up to 6 ms per frame while panning,
+  because each repainted on its own. They are now drawn together with the slide, the
+  map ten times a second at most, the bar only when the zoom changes. With them on, p95
+  is 0 to 1.6 ms longer than with them off (18.3 against 17.1 ms at -5, the slowest).
+
+A synthetic store of 5M points and 1M polygons on an empty image of 200,000 x 200,000 px:
+shown after 2.1 s, 450 MB, panning at 13.6 ms p95 at every zoom on CPU and GPU (26 ms
+on the GPU at 6,000 px/s). Objects list of the 5M points: 0.4 to 0.7 s to read, 0.2 s to
+sort, a pause of up to 0.25 s when the table is filled, next object about 30 ms.
+
+Not measured: this synthetic store with a real image, importing or exporting large
+GeoJSON files, "Save as new database" of large stores, other machines.
+
 ## Open
 
 - A memory limit for groups that are read but no longer shown.
 - Smooth panning on slow machines: move the last picture and redraw annotations after.
 - Outline widths and smoothing (now 1 px, not smoothed); marks at the border of two
   cells take the group of either.
-- Displaying and drawing points and lines.
-- Packaging.
+- Package: tried unpacked on the machine it was built on; not installed, and not tried on
+  another one or with native Wayland windows.
+- GeoJSON: the format follows QuPath's documentation; not yet exchanged with QuPath itself.

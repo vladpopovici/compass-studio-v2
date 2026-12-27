@@ -1,6 +1,8 @@
 #pragma once
+#include <QElapsedTimer>
 #include <QImage>
 #include <QThreadPool>
+#include <QTimer>
 #include <QWidget>
 #include <memory>
 
@@ -32,6 +34,8 @@ private:
     int imageWidth_ = 0, imageHeight_ = 0;
     QImage picture_;
     int loading_ = 0;  // counts the images, to drop the picture of an earlier one
+    QTimer later_;
+    QElapsedTimer last_;
     QThreadPool worker_;
 };
 
@@ -49,6 +53,7 @@ protected:
 
 private:
     Canvas* canvas_;
+    double scale_ = 0;
 };
 
 }  // namespace cs

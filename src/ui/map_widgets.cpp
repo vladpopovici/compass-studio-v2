@@ -38,7 +38,14 @@ OverviewMap::OverviewMap(Canvas* canvas) : QWidget(canvas), canvas_(canvas) {
     setObjectName("overview");
     setCursor(Qt::PointingHandCursor);
     worker_.setMaxThreadCount(1);
-    connect(canvas, &Canvas::viewChanged, this, qOverload<>(&QWidget::update));
+    // Ten times a second is enough, and together with the slide: a repaint of its own
+    // would cost the GPU a frame.
+    later_.setSingleShot(true);
+    connect(&later_, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    connect(canvas, &Canvas::viewChanged, this, [this] {
+        later_.start(120);  // the last place, once the slide rests
+        if (!last_.isValid() || last_.elapsed() >= 100) last_.start(), update();
+    });
     resize(0, 0);
 }
 
@@ -112,7 +119,9 @@ ScaleBar::ScaleBar(Canvas* canvas) : QWidget(canvas), canvas_(canvas) {
     setObjectName("scaleBar");
     setAttribute(Qt::WA_TransparentForMouseEvents);
     resize(176, 34);
-    connect(canvas, &Canvas::viewChanged, this, qOverload<>(&QWidget::update));
+    connect(canvas, &Canvas::viewChanged, this, [this] {
+        if (const double scale = canvas_->view().scale; scale != scale_) scale_ = scale, update();
+    });
 }
 
 void ScaleBar::place() { move(kMargin, canvas_->height() - height() - kMargin); }

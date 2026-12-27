@@ -72,7 +72,7 @@ public:
     TileCache* tiles() const { return tiles_.get(); }
     /// Waits for the GPU at the end of each frame, so that totalMs includes its work.
     void setMeasuring(bool on) { measuring_ = on; }
-    /// Draws and shows a frame now.
+    /// Draws and shows a frame now, on the GPU with the next events.
     void drawNow();
     QImage grabFrame();
 

@@ -1,5 +1,6 @@
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QIcon>
 #include <cstdio>
 #include <exception>
 
@@ -14,6 +15,8 @@ int main(int argc, char** argv) {
     QApplication::setOrganizationName("compass-studio");
     QApplication::setApplicationName("compass-studio-v2");
     QApplication::setApplicationVersion(COMPASS_STUDIO_VERSION);
+    QGuiApplication::setDesktopFileName("compass-studio-v2");
+    QApplication::setWindowIcon(QIcon(":/compass-studio-v2.png"));
     cs::applyTheme(app);
 
     QCommandLineParser args;

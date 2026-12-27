@@ -56,6 +56,7 @@ target_compile_options(compass_studio_ui PRIVATE -Wall -Wextra)
 add_executable(compass-studio-v2 src/app/main.cpp src/app/bench.cpp)
 target_compile_definitions(compass-studio-v2 PRIVATE COMPASS_STUDIO_VERSION="${PROJECT_VERSION}-test")
 target_link_libraries(compass-studio-v2 PRIVATE compass_studio_ui)
+qt_add_resources(compass-studio-v2 icon PREFIX / BASE packaging FILES packaging/compass-studio-v2.png)
 target_compile_options(compass-studio-v2 PRIVATE -Wall -Wextra)
 
 enable_testing()
@@ -66,3 +67,5 @@ add_executable(ui_tests tests/ui_tests.cpp)
 target_link_libraries(ui_tests PRIVATE compass_studio_ui Qt6::Test ${SQLITE_TARGET})
 add_test(NAME ui_tests COMMAND ui_tests)
 set_tests_properties(ui_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
+add_subdirectory(packaging)

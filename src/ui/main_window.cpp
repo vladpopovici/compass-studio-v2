@@ -222,6 +222,7 @@ bool MainWindow::openImage(const std::filesystem::path& path) {
         inspector_->setMicronsPerPixel(image->micronsPerPixel());
         canvas_->setImage(image);
         map_->setImage(std::move(image));
+        scaleBar_->update();
     } catch (const std::exception& e) {
         warn(QString::fromUtf8(e.what()));
         return false;

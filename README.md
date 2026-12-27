@@ -3,9 +3,9 @@
 A native viewer for COMPASS whole-slide images and their annotations, in C++ and
 Qt 6. It needs no GPU, and uses one when there is one.
 
-**State: a test window.** It opens an 8-bit RGB image, shows polygon annotations by
-group, selects them, shows their properties and edits them. Points, lines, label maps,
-multichannel images and the final look come next. Decisions and measurements: `docs/decisions.md`.
+**State: a test window.** It opens an 8-bit RGB image, shows annotations (polygons, lines, points) by
+group, selects them, shows their properties and edits them. Label maps, multichannel
+images and the final look come next. Decisions and measurements: `docs/decisions.md`.
 
 ## Build
 
@@ -15,6 +15,9 @@ and the OpenGL headers. c-blosc and earcut are downloaded while configuring.
     cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/path/to/Qt/6.x/gcc_64
     cmake --build build
     ctest --test-dir build
+
+`cd build && cpack` makes a `.deb` that brings its own Qt. It installs on the
+distribution it was made on and later ones; on Wayland it runs through XWayland.
 
 ## Run
 
@@ -27,10 +30,16 @@ and the OpenGL headers. c-blosc and earcut are downloaded while configuring.
 | `--threads N` | threads for drawing |
 | `--bench [--shots DIR]` | play fixed views with every group shown, print times as JSON |
 
-Images and annotation files are opened read-only.
+Images and the annotation files of COMPASS are opened read-only.
 
 ## Editing
 
+A database made here (Annotations > New database, or Save as new database) is edited
+directly; the panel says "editable" beside its name. Annotations > Save database sets
+the point that Revert to saved goes back to. Every edit is in the file at once, saved
+or not.
+
+A database of COMPASS says "read-only" and is never changed.
 Edits go to `STORE.curation.sqlite` beside the annotation file, the same file the browser
 version uses; both can have it open at once. It is created on the first edit, which asks
 to make an editable copy of the layer. Every edit is stored at once and can be undone,
@@ -39,17 +48,32 @@ also after a restart.
 | Key | |
 |---|---|
 | `V` | select: click, Shift+click adds or removes, Esc clears |
-| `E` | edit shapes: drag a vertex, drag or click an edge to add one, Alt+click removes one, drag inside to move |
+| `E` | edit shapes: drag a vertex, drag or click an edge to add one, Alt+click removes one, drag inside, or Alt+drag, to move |
 | `P` `D` `R` `C` | draw a polygon, freehand, rectangle, ellipse |
+| `L` `X` | draw a line, a point |
+| `M` | measure a distance; nothing is stored |
+| `Ctrl+M` | copy or move the selection to another layer or database |
+| `F3`, `Shift+F3` | next and previous object of the list |
 | `Del` | delete the selection; while drawing a polygon, its last vertex |
 | `Ctrl+Z`, `Ctrl+Shift+Z` | undo, redo |
-| `[` `]` | annotations panel, properties panel |
+| `Ctrl+N`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+W` | new database, save, save as new, close |
+| `[` `]` `B` `N` | annotations panel, properties panel, objects list, overview map |
 
-The middle button always moves the slide. Right-click a layer to save or discard its edits.
+The middle button always moves the slide. Right-click a database, layer or
+group for its commands. Deleting a layer or group cannot be undone, and ends the undo
+history of its database.
+
+Annotations > Import and Export GeoJSON exchange files with QuPath: classes are groups,
+measurements are attributes. Circles and point sets are neither shown nor exported.
 
 ## Source
 
 - `src/image`: the Zarr v3 shard reader and the cache of decoded tiles
-- `src/annot`: the SQLite store, the curation file (`sidecar`), geometry rules and the in-memory polygons of a group
+- `src/annot`: the SQLite store, the curation file (`sidecar`), geometry rules, GeoJSON, the scan behind the objects list and the in-memory shapes of a group
 - `src/render`: what to draw (`tile_plan`, `marks`), and the CPU and GPU renderers
-- `src/ui`, `src/app`: the window, the editor (`editor`, `tools`, `inspector`), the command line and the benchmark
+- `src/ui`, `src/app`: the window, the editor (`editor`, `tools`, `inspector`, `annotation_actions`), the command line and the benchmark
+- `packaging`: the `.deb`
+
+## Licence
+
+MIT, see `LICENSE`. The package also contains Qt (LGPL 3) and others: `packaging/THIRD_PARTY.md`.

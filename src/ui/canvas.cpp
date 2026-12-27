@@ -213,7 +213,9 @@ void Canvas::refresh() {
 
 void Canvas::drawNow() {
     stale_ = true;
-    surface_->repaint();
+    // OpenGL: with what else is to be drawn in the window, as in normal use
+    if (renderer_ == Renderer::Gpu) surface_->update();
+    else surface_->repaint();
 }
 
 void Canvas::setInteractor(Interactor* interactor) {

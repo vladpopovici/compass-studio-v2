@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Compass Studio
+GenericName=Pathology slide viewer
+Comment=View and annotate COMPASS pathology slides
+Exec=compass-studio-v2 %F
+Icon=compass-studio-v2
+Terminal=false
+Categories=Science;MedicalSoftware;
+StartupWMClass=compass-studio-v2
