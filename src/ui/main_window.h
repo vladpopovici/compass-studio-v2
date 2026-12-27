@@ -45,6 +45,7 @@ public:
 private:
     void buildMenus();
     void chooseSettings();
+    void about();
     void chooseAllAnnotations();
     void showBusy();
     void chooseImage();

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <exception>
 
+#include "ui/about_dialog.h"
 #include "ui/image_dialog.h"
 #include "ui/settings_dialog.h"
 
@@ -142,6 +143,16 @@ void MainWindow::buildMenus() {
     auto* annotations = menuBar()->addMenu(tr("&Annotations"));
     annotations->addAction(tr("&Show all"), this, [this] { panel_->showAll(true); });
     annotations->addAction(tr("&Hide all"), QKeySequence("H"), this, [this] { panel_->showAll(false); });
+
+    // Qt has no right-aligned menus: a second bar in the corner looks and works the same
+    auto* right = new QMenuBar(menuBar());
+    right->addAction(tr("A&bout"), this, &MainWindow::about);
+    menuBar()->setCornerWidget(right, Qt::TopRightCorner);
+}
+
+void MainWindow::about() {
+    const bool gpu = canvas_->renderer() == Canvas::Renderer::Gpu;
+    AboutDialog(gpu ? tr("GPU: %1").arg(QString::fromStdString(device_)) : tr("CPU"), this).exec();
 }
 
 void MainWindow::layerMenu(const QPoint& at) {

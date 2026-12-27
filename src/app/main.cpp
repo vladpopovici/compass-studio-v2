@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setOrganizationName("compass-studio");
     QApplication::setApplicationName("compass-studio-v2");
-    QApplication::setApplicationVersion("2.0.0-test");
+    QApplication::setApplicationVersion(COMPASS_STUDIO_VERSION);
     cs::applyTheme(app);
 
     QCommandLineParser args;

@@ -58,7 +58,7 @@ int AnnotationPanel::addStore(std::shared_ptr<const AnnotationStore> store, cons
     for (const auto& [key, s] : sources_)
         if (s.store->path() == store->path()) return -1;
     const QSignalBlocker quiet(this);
-    auto* top = new QTreeWidgetItem(this, {name});
+    auto* top = new QTreeWidgetItem(this, {tr("%1 (database)").arg(name)});
     top->setToolTip(0, QString::fromStdString(store->path().string()));
     const int source = nextKey_++;
     sources_[source] = {store, nullptr, name, top, {}};

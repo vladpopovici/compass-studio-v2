@@ -10,6 +10,7 @@
 
 #include <QAction>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDockWidget>
 #include <QMenuBar>
@@ -22,6 +23,7 @@
 #include <QTimer>
 
 #include "annot/sidecar.h"
+#include "ui/about_dialog.h"
 #include "ui/image_dialog.h"
 #include "ui/main_window.h"
 #include "ui/settings_dialog.h"
@@ -225,6 +227,26 @@ private slots:
         QVERIFY(dock->isVisible() && item->isChecked());
     }
 
+    void aboutStandsAtTheRightAndShowsTheVersion() {
+        QApplication::setApplicationVersion("1.2.3");
+        cs::MainWindow w({}, "");
+        w.show();
+        auto* bar = qobject_cast<QMenuBar*>(w.menuBar()->cornerWidget());
+        QVERIFY(bar && bar->isVisible() && bar->geometry().right() > w.width() - 10);
+        QVERIFY(bar->x() > w.menuBar()->actionGeometry(w.menuBar()->actions().last()).right());
+        QString copied;
+        QTimer::singleShot(0, [&] {
+            auto* d = qobject_cast<cs::AboutDialog*>(QApplication::activeModalWidget());
+            QVERIFY(d);
+            for (auto* b : d->findChildren<QPushButton*>())
+                if (b->text() == "&Copy") b->click();
+            copied = QApplication::clipboard()->text();
+            d->reject();
+        });
+        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->actionGeometry(bar->actions().first()).center());
+        QVERIFY(copied.contains("Version: 1.2.3") && copied.contains("Drawing: CPU"));
+    }
+
     void drawingIsChosenInSettingsAndRemembered() {
         using Drawing = cs::Settings::Drawing;
         QVERIFY(cs::Settings::load().drawing == Drawing::Automatic);
@@ -264,7 +286,7 @@ private slots:
         });
         action(w, "Load all annotations…")->trigger();
         QCOMPARE(w.panel()->topLevelItemCount(), 2);
-        QCOMPARE(w.panel()->topLevelItem(0)->text(0), "one");
+        QCOMPARE(w.panel()->topLevelItem(0)->text(0), "one (database)");
         QCOMPARE(w.annotationFolder(), std::filesystem::path(other.toStdString()));  // offered next time
         makeStore(dir.filePath("annot/s.ann.sqlite"));
         QCOMPARE(w.annotationFolder(), std::filesystem::path(dir.filePath("annot").toStdString()));

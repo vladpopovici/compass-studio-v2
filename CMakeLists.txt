@@ -49,11 +49,12 @@ target_compile_options(compass_studio_core PRIVATE -Wall -Wextra)
 add_library(compass_studio_ui STATIC
   src/ui/canvas.cpp src/ui/annotation_panel.cpp src/ui/editor.cpp src/ui/tools.cpp
   src/ui/inspector.cpp src/ui/edit_bar.cpp src/ui/icons.cpp src/ui/image_dialog.cpp src/ui/settings.cpp src/ui/settings_dialog.cpp
-  src/ui/display_panel.cpp src/ui/theme.cpp src/ui/main_window.cpp)
+  src/ui/about_dialog.cpp src/ui/display_panel.cpp src/ui/theme.cpp src/ui/main_window.cpp)
 target_link_libraries(compass_studio_ui PUBLIC compass_studio_core Qt6::Widgets Qt6::OpenGLWidgets)
 target_compile_options(compass_studio_ui PRIVATE -Wall -Wextra)
 
 add_executable(compass-studio-v2 src/app/main.cpp src/app/bench.cpp)
+target_compile_definitions(compass-studio-v2 PRIVATE COMPASS_STUDIO_VERSION="${PROJECT_VERSION}-test")
 target_link_libraries(compass-studio-v2 PRIVATE compass_studio_ui)
 target_compile_options(compass-studio-v2 PRIVATE -Wall -Wextra)
 
