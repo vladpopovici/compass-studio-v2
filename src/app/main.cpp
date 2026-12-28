@@ -5,6 +5,7 @@
 #include <exception>
 
 #include "app/bench.h"
+#include "app/command_line.h"
 #include "core/parallel.h"
 #include "render/gpu_renderer.h"
 #include "ui/main_window.h"
@@ -20,15 +21,7 @@ int main(int argc, char** argv) {
     cs::applyTheme(app);
 
     QCommandLineParser args;
-    args.addHelpOption();
-    args.addVersionOption();
-    args.addPositionalArgument("image", "A COMPASS image (.zarr folder).", "[image]");
-    args.addPositionalArgument("annotations", "Annotation stores (.ann.sqlite).", "[annotations…]");
-    args.addOption({"renderer", "Draw with cpu, gpu or auto (the GPU if there is one), instead of the saved setting.", "name"});
-    args.addOption({"all-annotations", "Also add the annotation stores named after the image."});
-    args.addOption({"threads", "Threads for drawing.", "n"});
-    args.addOption({"bench", "Play the test views, print times and quit."});
-    args.addOption({"shots", "With --bench: save a picture per view here.", "folder"});
+    cs::addOptions(args);
     args.process(app);
 
     if (args.isSet("threads")) cs::setParallelThreads(args.value("threads").toInt());

@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QKeyEvent>
 #include <QMenuBar>
 #include <QMenu>
 #include <QMessageBox>
@@ -13,6 +14,7 @@
 #include <exception>
 
 #include "ui/about_dialog.h"
+#include "ui/help_window.h"
 #include "ui/image_dialog.h"
 #include "ui/settings_dialog.h"
 
@@ -60,6 +62,10 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     connect(list_, &ObjectList::message, this, &MainWindow::say);
     resizeDocks({dock_, inspectorDock_}, {320, 290}, Qt::Horizontal);
     addToolBar(editBar_);
+    HelpWindow::setTopic(dock_, "annotations.md"), HelpWindow::setTopic(displayDock_, "viewing.md#display");
+    HelpWindow::setTopic(inspectorDock_, "editing.md#properties"), HelpWindow::setTopic(listDock_, "objects.md");
+    HelpWindow::setTopic(editBar_, "editing.md");
+    qApp->installEventFilter(this);
     connect(editor_, &Editor::message, this, &MainWindow::say);
     connect(tools_, &Tools::hint, this, [this](const QString& text) { say(text, false); });
     connect(display_, &DisplayPanel::changed, this, [this](const SceneStyle& s) { tools_->setFilled(s.fill); });
@@ -118,13 +124,13 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
 
 void MainWindow::buildMenus() {
     auto* file = menuBar()->addMenu(tr("&File"));
-    file->addAction(tr("&Open…"), QKeySequence::Open, this, &MainWindow::chooseImage);
+    file->addAction(tr("&Open…"), QKeySequence("Ctrl+O"), this, &MainWindow::chooseImage);
     file->addAction(tr("Open &annotation…"), QKeySequence("Ctrl+Shift+O"), this, &MainWindow::chooseAnnotation);
     file->addAction(tr("&Load all annotations…"), QKeySequence("Ctrl+L"), this, &MainWindow::chooseAllAnnotations);
     file->addSeparator();
     file->addAction(tr("&Settings…"), QKeySequence("Ctrl+,"), this, &MainWindow::chooseSettings);
     file->addSeparator();
-    file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
+    file->addAction(tr("&Quit"), QKeySequence("Ctrl+Q"), this, &QWidget::close);
 
     editBar_->fill(menuBar()->addMenu(tr("&Edit")));
 
@@ -177,8 +183,35 @@ void MainWindow::buildMenus() {
 
     // Qt has no right-aligned menus: a second bar in the corner looks and works the same
     auto* right = new QMenuBar(menuBar());
+    auto* help = right->addMenu(tr("&Help"));
+    help->addAction(tr("&User guide"), this, [] { HelpWindow::open("index.md"); });
+    help->addAction(tr("&Help on what is in use"), QKeySequence("F1"), this, &MainWindow::help);
+    help->addAction(tr("&Commands and keys"), this, [] { HelpWindow::open("reference.md"); });
+    help->addAction(tr("&What’s new"), this, [] { HelpWindow::open("whats-new.md"); });
     right->addAction(tr("A&bout"), this, &MainWindow::about);
     menuBar()->setCornerWidget(right, Qt::TopRightCorner);
+}
+
+QString MainWindow::helpTopic() const {
+    if (const QString t = HelpWindow::topicOf(QApplication::focusWidget()); !t.isEmpty()) return t;
+    switch (tools_->tool()) {
+        case Tools::Tool::Select: return "index.md";
+        case Tools::Tool::Measure: return "viewing.md#measuring";
+        case Tools::Tool::Shape: return "editing.md#changing-shapes";
+        default: return "editing.md#drawing";
+    }
+}
+
+void MainWindow::help() { HelpWindow::open(helpTopic()); }
+
+/// F1 in a dialog: it blocks the shortcuts of this window.
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_F1)
+        if (auto* dialog = QApplication::activeModalWidget(); dialog && watched->isWidgetType() && dialog->isAncestorOf(static_cast<QWidget*>(watched))) {
+            HelpWindow::open(HelpWindow::topicOf(static_cast<QWidget*>(watched)));
+            return true;
+        }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::about() {

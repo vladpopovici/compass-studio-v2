@@ -46,14 +46,20 @@ public:
     Editor* editor() const { return editor_; }
     Tools* tools() const { return tools_; }
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void buildMenus();
     void chooseSettings();
     void about();
+    void help();
     void chooseAllAnnotations();
     void showBusy();
     void chooseImage();
     void chooseAnnotation();
+    /// The page of the guide about the panel or tool in use.
+    QString helpTopic() const;
     void warn(const QString& text);
     std::filesystem::path databaseFolder() const;
     void say(const QString& text, bool error);

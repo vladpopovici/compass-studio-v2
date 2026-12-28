@@ -7,6 +7,8 @@
 #include <QStandardItemModel>
 #include <QVBoxLayout>
 
+#include "ui/help_window.h"
+
 namespace cs {
 
 SettingsDialog::SettingsDialog(const Settings& settings, const QString& device, QWidget* parent)
@@ -24,6 +26,7 @@ SettingsDialog::SettingsDialog(const Settings& settings, const QString& device, 
     hint->setWordWrap(true);
     hint->setForegroundRole(QPalette::PlaceholderText);
 
+    HelpWindow::setTopic(this, "reference.md#settings");
     auto* form = new QFormLayout;
     form->addRow(tr("&Draw with:"), drawing_);
     form->addRow(QString(), hint);

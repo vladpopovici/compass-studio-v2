@@ -128,7 +128,7 @@ struct Editing {
             if (!box) return answer(yes);  // not asked yet
             ++asked;
             for (auto* b : box->buttons())
-                if ((box->buttonRole(b) == QMessageBox::AcceptRole) == yes) return b->click();
+                if (box->buttonRole(b) == (yes ? QMessageBox::AcceptRole : QMessageBox::RejectRole)) return b->click();
         });
     }
     const std::vector<cs::Editor::Selected>& selected() { return w.editor()->selection(); }
@@ -244,7 +244,7 @@ private slots:
             copied = QApplication::clipboard()->text();
             d->reject();
         });
-        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->actionGeometry(bar->actions().first()).center());
+        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->actionGeometry(bar->actions().last()).center());
         QVERIFY(copied.contains("Version: 1.2.3") && copied.contains("Drawing: CPU"));
     }
 

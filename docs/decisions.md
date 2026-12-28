@@ -142,6 +142,26 @@ distributions have older versions. Rejected: AppImage (needs another tool, and F
 the target), Flatpak (files outside the sandbox need permissions). Licence: MIT, as the
 browser version.
 
+## D11. One text for the user guide and the help (chosen by the owner, 2026-12-28)
+
+The guide is Markdown in `docs/user`. GitHub shows it, and the same files are built into the
+program, which shows them with Qt's text viewer: offline, and always for the version
+installed. The developer guide is Markdown in `docs/developer`, for GitHub only.
+
+Rejected: a website as well (a site generator to maintain; can be added later, as the pages
+stay the same), Qt Help (a conversion step and two more libraries), separate texts (they
+drift apart), help on the web (the application makes no connections).
+
+- Qt's Markdown has no links to headings and does not fit pictures to the window; `HelpPage`
+  adds both. A link to the web is copied, not opened.
+- `docs_tests` compares commands, keys, options, links and help pages with the application.
+  Descriptions of behaviour are not testable: they are changed together with the code.
+- The pictures are made by a program from a synthetic slide, so none can show patient data.
+- Measured with the CPU renderer on a synthetic slide of 7,849 objects, without a screen,
+  twice before and twice after: no difference (95% of frames within 13.6 ms while panning, the
+  limit of the benchmark). The help opens in 65 ms. The package grew from 30.2 to 31.4 MB. Not
+  measured: the GPU renderer, a large slide, a laptop with integrated graphics.
+
 ## Measurements, 2026-12-27
 
 Laptop with integrated graphics (Ryzen 7 PRO 7840U, 8 cores, Radeon 780M), X11, canvas

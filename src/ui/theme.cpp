@@ -64,6 +64,7 @@ void applyTheme(QApplication& app) {
     p.setColor(QPalette::Button, 0xff2d3137);
     for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText}) p.setColor(role, 0xffdfe3e8);
     p.setColor(QPalette::PlaceholderText, 0xff8b939e), p.setColor(QPalette::ToolTipBase, 0xff2d3137);
+    p.setColor(QPalette::Link, 0xff6db3e2), p.setColor(QPalette::LinkVisited, 0xff6db3e2);
     p.setColor(QPalette::Highlight, 0xff3d7eae), p.setColor(QPalette::HighlightedText, 0xffffffff), p.setColor(QPalette::Accent, 0xff4f9bd0);
     for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText}) p.setColor(QPalette::Disabled, role, 0xff6b727c);
     app.setPalette(p);

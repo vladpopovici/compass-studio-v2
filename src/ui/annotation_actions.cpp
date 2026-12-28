@@ -15,6 +15,7 @@
 #include <QSettings>
 
 #include "annot/geojson.h"
+#include "ui/help_window.h"
 #include "ui/icons.h"
 
 namespace cs {
@@ -35,6 +36,13 @@ QLabel* note(const QString& text) {
     l->setWordWrap(true);
     l->setForegroundRole(QPalette::PlaceholderText);
     return l;
+}
+
+/// A Help button, which leaves the dialog open; F1 opens the same page.
+void addHelp(QDialog* d, QDialogButtonBox* buttons, const char* topic) {
+    HelpWindow::setTopic(d, topic);
+    buttons->addButton(QDialogButtonBox::Help);
+    QObject::connect(buttons, &QDialogButtonBox::helpRequested, d, [topic] { HelpWindow::open(topic); });
 }
 
 /// Name and folder of a database file.
@@ -218,6 +226,7 @@ void AnnotationActions::newDatabase() {
     form->addRow(note(tr("Group names separated by commas. More layers and groups can be added later. Every edit is stored in this file at once.")));
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto* create = buttons->addButton(tr("Create"), QDialogButtonBox::AcceptRole);
+    addHelp(&d, buttons, "annotations.md#making-a-database");
     form->addRow(buttons);
     const auto check = [&, layer, groups, create] { create->setEnabled(file.file().has_value() && !layer->text().trimmed().isEmpty() && !namesIn(groups->text()).isEmpty()); };
     for (auto* e : {file.name, file.folder, layer, groups}) connect(e, &QLineEdit::textChanged, &d, check);
@@ -250,6 +259,7 @@ void AnnotationActions::saveAs(int source) {
     form->addRow(note(tr("The new file has all layers with their edits, and is edited directly. The present one stays as it is.")));
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto* save = buttons->addButton(tr("Save"), QDialogButtonBox::AcceptRole);
+    addHelp(&d, buttons, "annotations.md#save-and-revert");
     form->addRow(buttons);
     const auto check = [&, save] { save->setEnabled(file.file().has_value()); };
     for (auto* e : {file.name, file.folder}) connect(e, &QLineEdit::textChanged, &d, check);
@@ -287,6 +297,7 @@ void AnnotationActions::newLayer(int source) {
                                              : tr("Group names separated by commas. The layer is stored in the curation file beside the annotation file, which is not changed.")));
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto* create = buttons->addButton(tr("Create"), QDialogButtonBox::AcceptRole);
+    addHelp(&d, buttons, "annotations.md#layers-and-groups");
     form->addRow(buttons);
     const auto check = [=] { create->setEnabled(!name->text().trimmed().isEmpty() && !namesIn(groups->text()).isEmpty()); };
     check();
@@ -349,6 +360,7 @@ void AnnotationActions::moveSelected() {
     form->addRow(note(tr("Names and attributes go with the objects.")));
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto *copy = buttons->addButton(tr("Copy"), QDialogButtonBox::ActionRole), *move = buttons->addButton(tr("Move"), QDialogButtonBox::ActionRole);
+    addHelp(&d, buttons, "editing.md#copy-or-move");
     copy->setObjectName("copy"), move->setObjectName("move");
     form->addRow(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);

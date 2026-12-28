@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <future>
 
+#include "ui/help_window.h"
+
 namespace cs {
 namespace {
 
@@ -345,6 +347,10 @@ bool Editor::ensureEditable(int key) {
         if (layer->objects > 100000) more += tr("\n\nCopying %1 objects takes about %2 seconds.").arg(QLocale().toString(qlonglong(layer->objects))).arg(1 + layer->objects / 130000);
         ask.setInformativeText(more);
         ask.setDefaultButton(ask.addButton(tr("Make an editable copy"), QMessageBox::AcceptRole));
+        HelpWindow::setTopic(&ask, "annotations.md#editable-and-read-only");
+        auto* help = ask.addButton(QMessageBox::Help);
+        help->disconnect();  // it would close the question
+        connect(help, &QAbstractButton::clicked, &ask, [] { HelpWindow::open("annotations.md#editable-and-read-only"); });
         ask.exec();
         if (ask.buttonRole(ask.clickedButton()) != QMessageBox::AcceptRole) return false;
         if (!s.sidecar) attach(layer->source, Sidecar::defaultPath(s.store->path()));
