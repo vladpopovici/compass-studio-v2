@@ -3,9 +3,24 @@
 A native viewer for COMPASS whole-slide images and their annotations, in C++ and
 Qt 6. It needs no GPU, and uses one when there is one.
 
-**State: a test window.** It opens an 8-bit RGB image, shows annotations (polygons, lines, points) by
-group, selects them, shows their properties and edits them. Label maps, multichannel
-images and the final look come next. Decisions and measurements: `docs/decisions.md`.
+![The main window: a slide with nuclei, glands and an immune infiltrate outlined and coloured by group, the annotation tree on the left, the properties of the selected nucleus and the list of objects on the right](docs/screenshot.png)
+
+*A computer-generated slide with invented annotations, not patient data.*
+
+- Slides of up to about 200,000 x 200,000 px and millions of annotations, with panning
+  that stays fluid on a laptop with integrated graphics.
+- Polygons, lines and points by layer and group; click one to see and change its properties.
+- Draw, reshape, move and copy objects, with undo that survives a restart.
+- Your own annotation databases are edited directly; those of COMPASS are never changed.
+- A list of objects to filter, sort and go through one by one; a measuring tool, an
+  overview map and a scale bar.
+- GeoJSON import and export in the format of QuPath.
+- Everything stays on your machine: the application makes no network connections.
+
+**State: in development.** It reads 8-bit RGB images. Label maps, multichannel images
+and the final look come next. The browser version,
+[compass-studio](https://github.com/vladpopovici/compass-studio), gets fixes only.
+Decisions and measurements: [docs/decisions.md](docs/decisions.md).
 
 ## Build
 
