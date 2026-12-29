@@ -25,6 +25,8 @@ public:
     ~TileCache() override;
 
     const ZarrPyramid& image() const { return *image_; }
+    /// Never used twice, unlike the address.
+    uint64_t id() const { return id_; }
 
     /// Replaces the wish list, most urgent first.
     void want(std::vector<TileKey> keys);
@@ -47,6 +49,7 @@ private:
     void work();
 
     std::shared_ptr<const ZarrPyramid> image_;
+    const uint64_t id_;
     const size_t maxBytes_;
     mutable std::mutex mutex_;
     std::condition_variable wake_;

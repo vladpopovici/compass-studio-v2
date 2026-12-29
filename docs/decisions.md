@@ -162,6 +162,23 @@ drift apart), help on the web (the application makes no connections).
   limit of the benchmark). The help opens in 65 ms. The package grew from 30.2 to 31.4 MB. Not
   measured: the GPU renderer, a large slide, a laptop with integrated graphics.
 
+## D12. Masks, and both conversions, in our own C++ (chosen by the owner, 2026-12-29)
+
+The object maps of COMPASS (`docs/maps.md` there) are shown over the slide, made from a layer,
+and turned into a layer, with the package alone and with the user's edits included.
+
+Rejected: calling `compass-map` (needs COMPASS installed, and does not see the curation file), and
+showing masks only. Masks as PNG or BMP stay with COMPASS.
+
+- The rules are those of COMPASS, and so must the results be: the same pixels, polygons and label
+  tables. This is a second implementation, so a change on either side needs the comparison again.
+- A mask is not smoothed: a pixel has one label, at every zoom.
+- Masks lie between the image and the annotations, with one slider for all of them. They are listed with
+  the slide, all hidden, and only read while a label is ticked.
+- A database of COMPASS is not written: its new layers go into the curation file (D6, D7). The labels are kept in
+  `meta` as COMPASS does, which the browser version ignores.
+- An existing mask is never replaced, as COMPASS or another window may have it open.
+
 ## Measurements, 2026-12-27
 
 Laptop with integrated graphics (Ryzen 7 PRO 7840U, 8 cores, Radeon 780M), X11, canvas
@@ -211,6 +228,34 @@ sort, a pause of up to 0.25 s when the table is filled, next object about 30 ms.
 
 Not measured: this synthetic store with a real image, importing or exporting large
 GeoJSON files, "Save as new database" of large stores, other machines.
+
+## Measurements, 2026-12-29
+
+D12, on the laptop of 2026-12-27.
+
+| | layer to mask | mask to polygons | storing them |
+|---|---|---|---|
+| slide of 53k x 111k px, 2,602 regions | 1.5 s | 0.4 s | 0.1 s |
+| empty slide of 200,000 x 200,000 px, 1M cells | 16 to 18 s | 4.9 s, 988,083 polygons | 28 s |
+| the same slide, 200 regions of up to 16,000 px | 9.4 s | 2.2 s, 169 polygons | 0.1 s |
+
+Exporting the million cells needs under 0.2 GB of its own memory. The mask of them takes 98 MB.
+
+Compared with COMPASS: the real slide, and 40 sets of random labels and random polygons, from single pixels to 6,000 px. All
+pixels, polygons and label tables were the same.
+
+Drawing, canvas of 1400 x 900, panning:
+
+- Without a mask, before and after, one run on the GPU and two on the CPU: 13.6 ms p95 between frames at every zoom,
+  the limit of the benchmark (GPU at 6,000 px/s: 26.5 ms both). A frame takes 3.5 to 4.8 ms before and 3.7 to 5.2 ms after
+  on the CPU, within the spread of the runs.
+- With masks and annotations shown, on the real slide (one mask) and the large one (both masks): 13.6 ms p95 at
+  every zoom on CPU and GPU, and no tile ever missing. A frame takes 4 to 5 ms on the CPU and 2 to 10 ms on the GPU, which with
+  two masks needs 51 ms until the whole large slide is complete.
+- Pictures of CPU and GPU differ in as many pixels with a mask as without (0.1 to 0.3 %, at annotations).
+
+Not measured: masks of 200,000 px over a real image, conversion of more than 1.6M objects, a cold disk cache, network
+drives, 2 cores, Wayland. A mask made here has not been opened in the COMPASS viewer, only read by its code.
 
 ## Open
 

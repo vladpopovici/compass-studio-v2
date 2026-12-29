@@ -11,11 +11,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <algorithm>
-#include <array>
 #include <cerrno>
+#include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+
+#include "image/crc32c.h"
 
 namespace cs {
 namespace {
@@ -32,21 +34,6 @@ QJsonObject readJson(const std::filesystem::path& path) {
     const auto doc = QJsonDocument::fromJson(f.readAll());
     if (!doc.isObject()) fail(path.parent_path(), "zarr.json is not valid");
     return doc.object();
-}
-
-uint32_t crc32c(const uint8_t* data, size_t n) {
-    static const auto table = [] {
-        std::array<uint32_t, 256> t{};
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = c & 1 ? 0x82f63b78u ^ (c >> 1) : c >> 1;
-            t[i] = c;
-        }
-        return t;
-    }();
-    uint32_t c = ~0u;
-    for (size_t i = 0; i < n; ++i) c = table[(c ^ data[i]) & 0xff] ^ (c >> 8);
-    return ~c;
 }
 
 void readFully(int fd, void* to, size_t n, uint64_t offset) {
@@ -79,6 +66,7 @@ struct Level {
     int shardChunkCols = 0, shardChunkRows = 0;  // inner chunks per shard
     int shardCols = 0, shardRows = 0;
     int fill = 0;
+    int channels = 3;  // 1: labels, in an array of two dimensions
     bool indexAtEnd = true;
     std::string separator;
     std::unique_ptr<Shard[]> shards;
@@ -87,7 +75,7 @@ struct Level {
         Shard& s = shards[size_t(row) * shardCols + col];
         std::call_once(s.once, [&] {
             const auto file = path / ("c" + separator + std::to_string(row) + separator + std::to_string(col) +
-                                      separator + "0");
+                                      (channels == 3 ? separator + "0" : ""));
             const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
             if (fd < 0) {
                 if (errno == ENOENT) return;
@@ -109,13 +97,16 @@ struct Level {
     }
 };
 
-Level parseLevel(const std::filesystem::path& path) {
+Level parseLevel(const std::filesystem::path& path, ZarrPyramid::Content content) {
     const auto meta = readJson(path / "zarr.json");
     const auto unsupported = [&](const char* what) { fail(path.parent_path(), std::string("unsupported image: ") + what); };
     if (meta["zarr_format"].toInt() != 3 || meta["node_type"].toString() != "array") unsupported("not a Zarr v3 array");
     const auto shape = meta["shape"].toArray();
-    if (shape.size() != 3 || shape[2].toInt() != 3 || meta["data_type"].toString() != "uint8")
-        unsupported("only 8-bit RGB images can be shown for now");
+    const bool rgb = content == ZarrPyramid::Content::Rgb, bytes = meta["data_type"].toString() == "uint8";
+    if (rgb && bytes && shape.size() == 2) fail(path.parent_path(), "this is a mask, not a slide: open the slide first, then the mask with File > Open mask");
+    if (rgb && (shape.size() != 3 || shape[2].toInt() != 3 || !bytes)) unsupported("only 8-bit RGB images can be shown for now");
+    if (!rgb && (shape.size() != 2 || !bytes)) fail(path.parent_path(), "not a mask (one 8-bit label per pixel)");
+    const qsizetype dimensions = shape.size();
     const auto grid = meta["chunk_grid"].toObject();
     const auto keys = meta["chunk_key_encoding"].toObject();
     const auto codecs = meta["codecs"].toArray();
@@ -133,15 +124,17 @@ Level parseLevel(const std::filesystem::path& path) {
 
     const auto outerChunk = grid["configuration"].toObject()["chunk_shape"].toArray();
     const auto innerChunk = sharding["chunk_shape"].toArray();
+    if (outerChunk.size() != dimensions || innerChunk.size() != dimensions) unsupported("chunk shape");
     Level l;
     l.path = path;
+    l.channels = rgb ? 3 : 1;
     l.height = shape[0].toInt();
     l.width = shape[1].toInt();
     l.chunkHeight = innerChunk[0].toInt();
     l.chunkWidth = innerChunk[1].toInt();
     const int shardHeight = outerChunk[0].toInt(), shardWidth = outerChunk[1].toInt();
-    if (l.width <= 0 || l.height <= 0 || l.chunkWidth <= 0 || l.chunkHeight <= 0 || innerChunk[2].toInt() != 3 ||
-        shardWidth < l.chunkWidth || shardHeight < l.chunkHeight || outerChunk[2].toInt() != 3 ||
+    if (l.width <= 0 || l.height <= 0 || l.chunkWidth <= 0 || l.chunkHeight <= 0 || (rgb && (innerChunk[2].toInt() != 3 || outerChunk[2].toInt() != 3)) ||
+        shardWidth < l.chunkWidth || shardHeight < l.chunkHeight ||
         shardWidth % l.chunkWidth != 0 || shardHeight % l.chunkHeight != 0)
         unsupported("chunk shape");
     l.shardChunkCols = shardWidth / l.chunkWidth;
@@ -166,12 +159,12 @@ struct ZarrPyramid::Impl {
 ZarrPyramid::ZarrPyramid(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 ZarrPyramid::~ZarrPyramid() = default;
 
-std::shared_ptr<const ZarrPyramid> ZarrPyramid::open(const std::filesystem::path& folder) {
+std::shared_ptr<const ZarrPyramid> ZarrPyramid::open(const std::filesystem::path& folder, Content content) {
     const auto attributes = readJson(folder / "zarr.json")["attributes"].toObject();
     const int count = attributes["level_count"].toInt();
     if (count <= 0) fail(folder, "not a COMPASS image (no pyramid levels)");
     auto impl = std::make_unique<Impl>();
-    for (int i = 0; i < count; ++i) impl->levels.push_back(parseLevel(folder / std::to_string(i)));
+    for (int i = 0; i < count; ++i) impl->levels.push_back(parseLevel(folder / std::to_string(i), content));
     impl->tile = std::max(impl->levels[0].chunkWidth, impl->levels[0].chunkHeight);
     const auto fits = [&](int chunk, int size) { return chunk == impl->tile || (chunk >= size && chunk < impl->tile); };
     for (const auto& l : impl->levels)
@@ -198,7 +191,10 @@ Tile ZarrPyramid::readTile(const TileKey& key) const {
     Tile tile;
     tile.width = std::min(l.chunkWidth, l.width - key.col * l.chunkWidth);
     tile.height = std::min(l.chunkHeight, l.height - key.row * l.chunkHeight);
-    tile.pixels.assign(size_t(tile.width) * tile.height, 0xff000000u | uint32_t(l.fill) * 0x010101u);
+    const bool labels = l.channels == 1;
+    const size_t pixels = size_t(tile.width) * tile.height;
+    if (!labels) tile.pixels.assign(pixels, 0xff000000u | uint32_t(l.fill) * 0x010101u);
+    else if (l.fill) tile.labels.assign(pixels, uint8_t(l.fill));
 
     const Shard& s = l.shard(key.row / l.shardChunkRows, key.col / l.shardChunkCols);
     if (s.fd < 0) return tile;
@@ -206,18 +202,24 @@ Tile ZarrPyramid::readTile(const TileKey& key) const {
     const uint64_t offset = s.index[at], size = s.index[at + 1];
     if (offset == kMissing) return tile;
 
-    thread_local std::vector<uint8_t> packed, rgb;
-    const size_t expected = size_t(l.chunkWidth) * l.chunkHeight * 3;
+    thread_local std::vector<uint8_t> packed, raw;
+    const size_t expected = size_t(l.chunkWidth) * l.chunkHeight * l.channels;
     if (size > expected + BLOSC_MAX_OVERHEAD) throw std::runtime_error("an image tile is corrupt");
     packed.resize(size);
-    rgb.resize(expected);
+    raw.resize(expected);
     readFully(s.fd, packed.data(), size, offset);
     size_t unpacked = 0;
     if (blosc_cbuffer_validate(packed.data(), size, &unpacked) != 0 || unpacked != expected ||
-        blosc_decompress_ctx(packed.data(), rgb.data(), expected, 1) != int(expected))
+        blosc_decompress_ctx(packed.data(), raw.data(), expected, 1) != int(expected))
         throw std::runtime_error("an image tile is corrupt");
+    if (labels) {
+        tile.labels.resize(pixels);
+        for (int y = 0; y < tile.height; ++y) std::memcpy(&tile.labels[size_t(y) * tile.width], &raw[size_t(y) * l.chunkWidth], size_t(tile.width));
+        if (std::all_of(tile.labels.begin(), tile.labels.end(), [](uint8_t v) { return v == 0; })) tile.labels = {};
+        return tile;
+    }
     for (int y = 0; y < tile.height; ++y) {
-        const uint8_t* from = &rgb[size_t(y) * l.chunkWidth * 3];
+        const uint8_t* from = &raw[size_t(y) * l.chunkWidth * 3];
         uint32_t* to = &tile.pixels[size_t(y) * tile.width];
         for (int x = 0; x < tile.width; ++x, from += 3)
             to[x] = 0xff000000u | uint32_t(from[0]) << 16 | uint32_t(from[1]) << 8 | from[2];

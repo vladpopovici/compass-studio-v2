@@ -1,5 +1,8 @@
 #include "annot/annotation_store.h"
 
+#include <QColor>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -70,6 +73,17 @@ AnnotationStore::AnnotationStore(std::filesystem::path path) : path_(std::move(p
     for (Query q(db, "SELECT layer_id, group_id, name FROM groups ORDER BY group_id"); q.next();)
         for (Layer& l : layers_)
             if (l.id == q.integerAt(0)) l.groups.push_back({q.integerAt(1), q.textAt(2)});
+    for (Layer& l : layers_) {
+        Query q(db, "SELECT value FROM meta WHERE key = ?");
+        if (!q.text(labelTableKey(l.name)).next()) continue;
+        const auto table = QJsonDocument::fromJson(QByteArray::fromStdString(q.textAt(0))).object();
+        for (auto it = table.begin(); it != table.end(); ++it)
+            for (Group& g : l.groups)
+                if (it.value().toObject()["name"].toString().toStdString() == g.name) {
+                    g.label = it.key().toInt();
+                    if (const QColor c(it.value().toObject()["color"].toString()); c.isValid()) g.color = c.rgb();
+                }
+    }
 }
 
 std::vector<std::pair<int64_t, int64_t>> AnnotationStore::countObjects() const {

@@ -35,6 +35,7 @@ struct SceneStyle {
     float minShapeArea = 16;
     float imageOpacity = 1;       // the image fades to white
     float annotationOpacity = 1;  // of outlines; fills are fainter by GroupLayer::fillOpacity
+    float maskOpacity = 0.5f;
     bool fill = true;             // false: outlines only
 };
 

@@ -32,8 +32,8 @@ the image does not say how large a pixel is. **View > Scale bar** hides and show
 
 ## Display
 
-The Display panel at the lower left has two sliders. **Image** fades the slide to white,
-**Annotations** fades the outlines and fills. **Fill polygons** (**O**) switches between
+The Display panel at the lower left has three sliders. **Image** fades the slide to white,
+**Masks** fades the [masks](masks.md), and **Annotations** fades the outlines and fills. **Fill polygons** (**O**) switches between
 filled polygons and outlines only.
 
 With outlines only, an object is selected by clicking its outline, not its inside.

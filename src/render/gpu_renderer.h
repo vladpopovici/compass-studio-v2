@@ -22,7 +22,7 @@ public:
 
     void initialize();
     /// Returns true when uploads are left, so another frame should follow.
-    bool draw(const TilePlan& plan, const Scene& scene, const View& view, DrawStats* stats);
+    bool draw(const TilePlan& plan, const Scene& scene, const View& view, DrawStats* stats, const std::vector<MaskPlan>& masks = {});
 
 private:
     struct Impl;

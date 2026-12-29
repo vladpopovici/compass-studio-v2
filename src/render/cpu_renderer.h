@@ -13,7 +13,8 @@ struct DrawStats {
 };
 
 /// Draws the image and the annotations on the CPU, on all cores, into `pixels`
-/// (view.width x view.height, 0xffRRGGBB). Needs no graphics driver.
-DrawStats drawOnCpu(const TilePlan& plan, const Scene& scene, const View& view, uint32_t* pixels);
+/// (view.width x view.height, 0xffRRGGBB). Needs no graphics driver. Masks lie over the image,
+/// later ones over earlier ones.
+DrawStats drawOnCpu(const TilePlan& plan, const Scene& scene, const View& view, uint32_t* pixels, const std::vector<MaskPlan>& masks = {});
 
 }  // namespace cs

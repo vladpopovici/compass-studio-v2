@@ -2,12 +2,12 @@
 
 namespace cs {
 
-ImageDialog::ImageDialog(QWidget* parent, const QString& folder) : QFileDialog(parent, tr("Open image"), folder) {
+ImageDialog::ImageDialog(QWidget* parent, const QString& folder, const QString& title, const QString& what) : QFileDialog(parent, title, folder) {
     setOption(DontUseNativeDialog);  // those enter the folder
     setOption(ShowDirsOnly);
     setFileMode(Directory);
     setLabelText(LookIn, tr("Folder:"));
-    setLabelText(FileName, tr("Image:"));
+    setLabelText(FileName, what);
     setLabelText(Accept, tr("Open"));
     connect(this, &QFileDialog::directoryEntered, this, [this](const QString& path) {
         if (path.endsWith(".zarr")) take(path);

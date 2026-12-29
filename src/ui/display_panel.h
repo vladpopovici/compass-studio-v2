@@ -8,7 +8,7 @@ class QSlider;
 
 namespace cs {
 
-/// The Display panel: how strongly the image and the annotations show, and whether
+/// The Display panel: how strongly the image, the masks and the annotations show, and whether
 /// polygons are filled.
 class DisplayPanel : public QWidget {
     Q_OBJECT
@@ -23,7 +23,7 @@ signals:
     void changed(const cs::SceneStyle& style);
 
 private:
-    QSlider *image_, *annotations_;
+    QSlider *image_, *masks_, *annotations_;
     QAction* fill_;
 };
 

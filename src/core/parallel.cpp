@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <exception>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -101,6 +102,22 @@ void parallelForInBackground(int count, const std::function<void(int)>& body) {
     for (int i = 1; i < threads; ++i) helpers.emplace_back(drain);
     drain();
     for (auto& t : helpers) t.join();
+}
+
+void parallelTasks(int count, const std::function<void(int)>& body) {
+    std::exception_ptr error;
+    std::once_flag first;
+    std::atomic<bool> failed = false;
+    parallelForInBackground(count, [&](int i) {
+        if (failed) return;
+        try {
+            body(i);
+        } catch (...) {
+            std::call_once(first, [&] { error = std::current_exception(); });
+            failed = true;
+        }
+    });
+    if (error) std::rethrow_exception(error);
 }
 
 }  // namespace cs

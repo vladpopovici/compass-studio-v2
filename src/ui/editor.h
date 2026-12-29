@@ -72,6 +72,9 @@ public:
     bool createLayer(int source, const QString& name, const QStringList& groups);
     /// A new layer with objects in it, as read from a file.
     bool importLayer(int source, const QString& name, const std::vector<std::string>& groups, const std::vector<Sidecar::NewObject>& objects);
+    /// The same with objects made one at a time, and with the labels of the mask they come from.
+    bool importLayer(int source, const QString& name, const std::vector<std::string>& groups, size_t count,
+                     const std::function<Sidecar::NewObject(size_t)>& object, const QJsonObject& labels);
     bool createGroup(int layer, const QString& name);
     bool renameLayer(int layer, const QString& name);
     bool renameGroup(int group, const QString& name);
@@ -93,6 +96,8 @@ public:
     /// Runs `work` on another thread, with a progress window if it takes long. False when it
     /// was cancelled; an error is thrown.
     bool inBackground(const QString& title, const QString& text, const std::function<void(const std::atomic<bool>*)>& work);
+    /// The same for work that says how far it is.
+    bool inBackground(const QString& title, const QString& text, const std::function<void(const Progress&)>& work);
 
 signals:
     void selectionChanged();

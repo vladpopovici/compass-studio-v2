@@ -13,6 +13,7 @@
 
 #include "annot/annotation_store.h"
 #include "annot/database.h"
+#include "core/progress.h"
 
 namespace cs {
 
@@ -97,6 +98,10 @@ public:
     /// The same with objects in it. Their geometries must have been checked.
     int64_t createLayer(const std::string& name, const std::vector<std::string>& groups, const std::vector<NewObject>& objects,
                         const std::atomic<bool>* cancel = nullptr);
+    /// The same with `count` objects that are made one at a time, as there can be millions.
+    /// `labels`: the label table of a mask, kept as COMPASS does (labelTableKey).
+    int64_t createLayer(const std::string& name, const std::vector<std::string>& groups, size_t count, const std::function<NewObject(size_t)>& object,
+                        const QJsonObject& labels, const Progress& progress);
     int64_t createGroup(int64_t layer, const std::string& name);
     void renameLayer(int64_t layer, const std::string& name);
     void renameGroup(int64_t group, const std::string& name);
@@ -122,6 +127,9 @@ private:
     };
     std::vector<Unsaved> unsavedEntries(int64_t layer) const;
     QJsonObject applyOne(const QJsonObject& op, std::vector<int64_t>& created);
+    std::string layerName(int64_t layer) const;
+    QJsonObject labelTable(const char* from, const std::string& layer) const;
+    void setLabelTable(const std::string& layer, const QJsonObject& table);
     void insertObject(int64_t id, int64_t group, const Geometry& g, const std::optional<std::string>& name, const QJsonObject& values);
     std::map<std::string, double> setValues(int64_t object, const QJsonObject& values);
     int64_t allocate(const char* table, const char* column, const char* key, int64_t n);

@@ -44,6 +44,7 @@ Nothing needs saving in the end: every edit is stored at once.
 - [Annotations and databases](annotations.md): what is shown, what can be edited, and where edits are stored
 - [Drawing and editing](editing.md): the tools, properties, undo
 - [The objects list](objects.md): find objects and go through them one by one
+- [Masks](masks.md): show them, make them from annotations and the other way round
 - [Exchange with QuPath](geojson.md): GeoJSON import and export
 - [Commands and keys](reference.md): all of them, with settings and the command line
 - [Problems](problems.md): messages, limits, how to report something

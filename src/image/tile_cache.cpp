@@ -1,11 +1,15 @@
 #include "image/tile_cache.h"
 
+#include <atomic>
 #include <exception>
 
 namespace cs {
 
 TileCache::TileCache(std::shared_ptr<const ZarrPyramid> image, int threads, size_t maxBytes)
-    : image_(std::move(image)), maxBytes_(maxBytes) {
+    : image_(std::move(image)), id_([] {
+          static std::atomic<uint64_t> last = 0;
+          return ++last;
+      }()), maxBytes_(maxBytes) {
     for (int i = 0; i < threads; ++i) threads_.emplace_back([this] { work(); });
 }
 
@@ -80,11 +84,11 @@ void TileCache::work() {
                 since_.erase(s);
             }
             uses_.push_front(key);
-            bytes_ += tile->pixels.size() * 4;
+            bytes_ += tile->bytes();
             tiles_[key] = {std::move(tile), uses_.begin()};
             while (bytes_ > maxBytes_ && uses_.size() > 1) {
                 const auto old = tiles_.find(uses_.back());
-                bytes_ -= old->second.tile->pixels.size() * 4;
+                bytes_ -= old->second.tile->bytes();
                 tiles_.erase(old);
                 uses_.pop_back();
             }

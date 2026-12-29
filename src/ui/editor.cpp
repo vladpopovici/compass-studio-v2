@@ -371,13 +371,18 @@ bool Editor::copyLayer(Source& s, const AnnotationPanel::Layer& layer) {
 }
 
 bool Editor::inBackground(const QString& title, const QString& text, const std::function<void(const std::atomic<bool>*)>& work) {
+    return inBackground(title, text, std::function<void(const Progress&)>([&](const Progress& p) { work(p.cancel); }));
+}
+
+bool Editor::inBackground(const QString& title, const QString& text, const std::function<void(const Progress&)>& work) {
     std::atomic<bool> cancel = false;
+    std::atomic<int> percent = -1;  // until the work says how far it is
     QEventLoop loop;
     copying_ = true;
     auto running = std::async(std::launch::async, [&] {
         std::exception_ptr error;
         try {
-            work(&cancel);
+            work({&cancel, &percent});
         } catch (...) {
             error = std::current_exception();
         }
@@ -394,6 +399,13 @@ bool Editor::inBackground(const QString& title, const QString& text, const std::
             progress.show();  // until the work has really stopped
             progress.setLabelText(tr("Cancelling…"));
         });
+        QTimer show;
+        connect(&show, &QTimer::timeout, &progress, [&] {
+            if (percent < 0) return;
+            progress.setMaximum(101);  // the end is when the work returns
+            progress.setValue(percent);
+        });
+        show.start(100);
         progress.show();
         loop.exec();
     }
@@ -439,9 +451,14 @@ bool Editor::createLayer(int source, const QString& name, const QStringList& gro
 }
 
 bool Editor::importLayer(int source, const QString& name, const std::vector<std::string>& groups, const std::vector<Sidecar::NewObject>& objects) {
+    return importLayer(source, name, groups, objects.size(), [&](size_t i) { return objects[i]; }, {});
+}
+
+bool Editor::importLayer(int source, const QString& name, const std::vector<std::string>& groups, size_t count,
+                         const std::function<Sidecar::NewObject(size_t)>& object, const QJsonObject& labels) {
     int64_t made = -1;
     const bool ok = changeStructure(source, [&](Sidecar& s) {
-        inBackground(tr("New layer"), tr("Storing “%1”…").arg(name), [&](const std::atomic<bool>* cancel) { made = s.createLayer(name.toStdString(), groups, objects, cancel); });
+        inBackground(tr("New layer"), tr("Storing “%1”…").arg(name), [&](const Progress& progress) { made = s.createLayer(name.toStdString(), groups, count, object, labels, progress); });
     }, tr("The layer was not created: %1."));
     if (!ok || made < 0) return false;
     for (const auto& l : panel_->layers())

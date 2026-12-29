@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "core/view.h"
+#include "image/label_map.h"
 #include "image/tile_cache.h"
 
 namespace cs {
@@ -22,6 +23,12 @@ struct TilePlan {
     const TileCache* source = nullptr;
     /// Share of the wanted tiles in view that are drawn at full detail.
     double sharpness() const;
+};
+
+/// A mask over the image, under the annotations.
+struct MaskPlan {
+    TilePlan tiles;
+    std::shared_ptr<const MaskColors> colors;
 };
 
 /// Chooses the tiles for a view and tells the cache what to read: the tiles in

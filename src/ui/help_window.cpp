@@ -141,7 +141,7 @@ void HelpPage::resizeEvent(QResizeEvent* e) {
 const std::vector<HelpWindow::Page>& HelpWindow::pages() {
     static const std::vector<Page> all = [] {
         std::vector<Page> out;
-        for (const char* file : {"index.md", "viewing.md", "annotations.md", "editing.md", "objects.md", "geojson.md", "reference.md", "problems.md", "whats-new.md"}) {
+        for (const char* file : {"index.md", "viewing.md", "annotations.md", "editing.md", "objects.md", "masks.md", "geojson.md", "reference.md", "problems.md", "whats-new.md"}) {
             QFile f(QString(":/help/") + file);
             QString title = file;
             if (f.open(QIODevice::ReadOnly)) title = QString::fromUtf8(f.readLine()).remove(0, 1).trimmed();

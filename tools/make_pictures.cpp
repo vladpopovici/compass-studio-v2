@@ -25,6 +25,7 @@
 #include <random>
 
 #include "annot/sidecar.h"
+#include "convert/layer_to_mask.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
 
@@ -404,5 +405,22 @@ int main(int argc, char** argv) {
     studio.wait();
     studio.window().resize(1200, 440), studio.wait();
     studio.save(studio.dock("annotations"), "user/images/annotations.png", 1.4);
+
+    // the regions as a mask
+    LayerToMask mask;
+    mask.store = store, mask.slide = made.filePath("slides/demo.zarr").toStdString();
+    for (const auto& l : AnnotationStore(mask.store).layers())
+        if (l.name == "regions") {
+            mask.layer = l.id;
+            for (const auto& g : l.groups) mask.groups.push_back({g.id, g.name, mask.groups.empty() ? 0xff1f77b4 : 0xffff7f0e});
+        }
+    const auto regions = made.filePath("slides/demo.regions.map.zarr").toStdString();
+    mask.write(regions);
+    w.panel()->showAll(false);
+    if (!w.openMask(regions)) qFatal("no mask");
+    w.masks()->showAll(true);
+    studio.window().resize(1200, 750), studio.wait();
+    studio.lookAt(edge, -2, false);
+    studio.save(&w, "user/images/masks.png");
     return 0;
 }

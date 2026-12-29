@@ -150,6 +150,16 @@ int runBench(MainWindow& window, const QString& shots) {
     canvas->setView(x, y, -1.5);
     print(bench.settle("faint-outlines"));
     canvas->setSceneStyle(window.display()->sceneStyle());
+    if (!window.masks()->masks().empty()) {
+        window.masks()->showAll(true);
+        canvas->fit();
+        print(bench.settle("masks-fit"));
+        for (const auto& [name, zoom] : {std::pair{"masks-pan-6", -6.}, {"masks-pan-3.5", -3.5}, {"masks-pan-1.5", -1.5}, {"masks-pan0", 0.}})
+            print(bench.pan(name, x, y, zoom, 1500, 2, zoom < -5 ? 150 : 1500));
+        canvas->setView(x, y, -1.5);
+        print(bench.settle("masks-1.5"));
+        window.masks()->showAll(false);
+    }
     for (const auto drawing : {Settings::Drawing::Cpu, Settings::Drawing::Gpu}) {
         // the time without a chance to handle input is what the user feels as a hang
         QElapsedTimer total, gap;

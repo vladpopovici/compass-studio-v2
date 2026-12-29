@@ -14,11 +14,12 @@ Qt 6. It needs no GPU, and uses one when there is one.
 - Your own annotation databases are edited directly; those of COMPASS are never changed.
 - A list of objects to filter, sort and go through one by one; a measuring tool, an
   overview map and a scale bar.
+- Masks (the object maps of COMPASS) over the slide; layers become masks and masks become layers.
 - GeoJSON import and export in the format of QuPath.
 - Everything stays on your machine: the application makes no network connections.
 
-**State: in development.** It reads 8-bit RGB images. Label maps, multichannel images
-and the final look come next. The browser version,
+**State: in development.** It reads 8-bit RGB images. Multichannel images and the final
+look come next. The browser version,
 [compass-studio](https://github.com/vladpopovici/compass-studio), gets fixes only.
 
 ## Documentation

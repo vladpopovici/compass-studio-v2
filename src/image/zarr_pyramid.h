@@ -18,21 +18,28 @@ struct TileKeyHash {
     }
 };
 
-/// Decoded pixels, 0xffRRGGBB.
+/// Decoded pixels: 0xffRRGGBB of an image, or the labels of a mask. A tile of a mask that
+/// is all background has neither.
 struct Tile {
     int width = 0, height = 0;
     std::vector<uint32_t> pixels;
+    std::vector<uint8_t> labels;
+
+    bool blank() const { return pixels.empty() && labels.empty(); }
+    size_t bytes() const { return sizeof(Tile) + pixels.size() * 4 + labels.size(); }
 };
 
-/// A COMPASS image: a plain folder with one sharded Zarr v3 array per pyramid level.
-/// Level l is downsampled by 2^l. A tile is one inner chunk, cropped at the image's
+/// A COMPASS image or mask: a plain folder with one sharded Zarr v3 array per pyramid
+/// level. Level l is downsampled by 2^l. A tile is one inner chunk, cropped at the image's
 /// right and bottom edges. Reading is thread-safe; nothing is ever written.
 ///
-/// This version reads 8-bit RGB. Multichannel images and label maps are refused.
+/// This version reads 8-bit RGB images and 8-bit masks (LabelMap has their names and
+/// colours). Multichannel images are refused.
 class ZarrPyramid {
 public:
+    enum class Content { Rgb, Labels };
     /// Throws std::runtime_error with a message for the user.
-    static std::shared_ptr<const ZarrPyramid> open(const std::filesystem::path& folder);
+    static std::shared_ptr<const ZarrPyramid> open(const std::filesystem::path& folder, Content content = Content::Rgb);
     ~ZarrPyramid();
 
     int width() const;
