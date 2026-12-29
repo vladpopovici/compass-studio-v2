@@ -747,6 +747,114 @@ private slots:
         e.key(Qt::Key_Escape);
     }
 
+    void layersGoToMasksAndBack() {
+        Editing e;
+        auto* panel = e.w.panel();
+        auto* masks = e.w.masks();
+        QSignalSpy said(e.w.findChild<cs::AnnotationActions*>(), &cs::AnnotationActions::message);
+        QFile file(e.store);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray before = file.readAll();
+        auto* dock = e.w.findChild<QDockWidget*>("masks");
+        QVERIFY(dock->isHidden() && masks->masks().empty() && !action(e.w, "Convert mask to annotations…")->isEnabled());
+
+        // the edits that are not saved are in the mask: a fourth square
+        e.answer(true);
+        e.key(Qt::Key_R);
+        e.drag(400, 200, 450, 250);
+        QTRY_COMPARE(panel->layers()[0].objects, 4);
+        e.key(Qt::Key_Escape);
+        const auto layer = panel->layers()[0];
+        onDialog("exportMask", [](QDialog* d) {
+            QCOMPARE(d->findChild<QLineEdit*>("name")->text(), QString("cells"));
+            d->findChild<QLineEdit*>("name")->setText("regions");
+            QCOMPARE(d->findChild<QLabel*>("hint")->text(), QString("File: s.regions.map.zarr"));
+            button(d, "Export")->click();
+        });
+        panel->setCurrentItem(panel->topLevelItem(0)->child(0));
+        action(e.w, "Export layer “cells” as mask…")->trigger();
+        QVERIFY(!said.isEmpty() && !said.last()[1].toBool());
+        const QString path = e.dir.filePath("slides/s.regions.map.zarr");
+        QVERIFY(QDir(path).exists());
+        QVERIFY(!dock->isHidden());
+        QCOMPARE(masks->masks().size(), 1);
+        const auto map = masks->masks()[0].map;
+        QCOMPARE(masks->masks()[0].name, "regions");
+        QVERIFY(map->labels().size() == 2 && map->labels().at(1) == (cs::Label{"a", layer.groups[0].color.rgb()}));
+
+        // drawn only where a label is ticked
+        panel->showAll(false);
+        auto* top = masks->topLevelItem(0);
+        const auto colorAt = [&](double x, double y) { return e.w.canvas()->grab().toImage().pixelColor(e.at(x, y)); };
+        const auto plain = colorAt(480, 480);
+        QCOMPARE(top->checkState(0), Qt::Unchecked);
+        top->child(1)->setCheckState(0, Qt::Checked);
+        QCOMPARE(top->checkState(0), Qt::PartiallyChecked);
+        QTRY_VERIFY(colorAt(480, 480) != plain);
+        QVERIFY(colorAt(150, 150) == plain && colorAt(300, 300) == plain);
+        top->setCheckState(0, Qt::Checked);
+        QTRY_VERIFY(colorAt(150, 150) != plain);
+        auto* slider = e.w.findChild<QSlider*>("maskOpacity");
+        QCOMPARE(slider->value(), 50);
+        slider->setValue(0);
+        QCOMPARE(colorAt(150, 150), plain);
+
+        // into a new database, with the names and colours of the labels
+        onDialog("convertMask", [](QDialog* d) {
+            auto* into = d->findChild<QComboBox*>("into");
+            into->setCurrentIndex(into->findData(-1));
+            QVERIFY(d->findChild<QLineEdit*>("folder")->isVisible());
+            QCOMPARE(d->findChild<QLineEdit*>("layer")->text(), QString("regions"));
+            button(d, "Convert")->click();
+        });
+        action(e.w, "Convert mask to annotations…")->trigger();
+        QVERIFY2(!said.last()[1].toBool(), qPrintable(said.last()[0].toString()));
+        QCOMPARE(panel->stores().size(), 2);
+        const auto made = [&] { return panel->layers().back(); };
+        QVERIFY(made().name == "regions" && made().groups.size() == 2 && made().groups[1].name == "b");
+        QVERIFY(made().groups[0].color.rgb() == layer.groups[0].color.rgb() && made().groups[1].color.rgb() == layer.groups[1].color.rgb());
+        QTRY_COMPARE(made().objects, 3);  // the small square lay inside another of its group
+
+        // into the read-only one: the curation file takes it
+        onDialog("convertMask", [](QDialog* d) {
+            d->findChild<QComboBox*>("into")->setCurrentIndex(0);
+            d->findChild<QLineEdit*>("layer")->setText("back");
+            button(d, "Convert")->click();
+        });
+        masks->setCurrentItem(top);
+        action(e.w, "Convert mask to annotations…")->trigger();
+        QVERIFY2(!said.last()[1].toBool(), qPrintable(said.last()[0].toString()));
+        QCOMPARE(panel->layers().size(), 3);
+        QVERIFY(file.seek(0) && file.readAll() == before);
+
+        // an existing mask is never replaced
+        onDialog("exportMask", [](QDialog* d) {
+            d->findChild<QLineEdit*>("name")->setText("regions");
+            QVERIFY(!button(d, "Export")->isEnabled());
+            d->reject();
+        });
+        panel->setCurrentItem(panel->topLevelItem(0)->child(0));
+        action(e.w, "Export layer “cells” as mask…")->trigger();
+
+        // found again with the slide, and refused with a slide of another size
+        masks->close(masks->masks()[0].key);
+        QVERIFY(masks->masks().empty());
+        QVERIFY(e.w.openImage(e.dir.filePath("slides/s.zarr").toStdString()));
+        QCOMPARE(masks->masks().size(), 1);
+        QTemporaryDir other;
+        const QString small = makeSlide(other.path());
+        QFile meta(small + "/0/zarr.json");
+        QVERIFY(meta.open(QIODevice::ReadOnly));
+        const QByteArray text = meta.readAll().replace("[900,700,3]", "[900,600,3]");
+        meta.close();
+        QVERIFY(meta.open(QIODevice::WriteOnly | QIODevice::Truncate) && meta.write(text) > 0);
+        meta.close();
+        QVERIFY(e.w.openImage(small.toStdString()));
+        QVERIFY(masks->masks().empty() && dock->isHidden());
+        onDialog("", [](QDialog* d) { d->reject(); });
+        QVERIFY(!e.w.openMask(path.toStdString()) && masks->masks().empty());
+    }
+
     void zarrFolderIsChosenLikeAFile() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("slides/a.zarr/0"));

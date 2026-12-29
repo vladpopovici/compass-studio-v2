@@ -81,7 +81,8 @@ public:
     std::vector<Layer> layers() const;
     std::optional<Layer> layer(int key) const;
     std::optional<Layer> layerOfGroup(int group) const;
-    std::optional<Layer> layerAt(const QPoint& pos) const;
+    std::optional<Layer> layerAt(const QPoint& pos) const { return layerOf(itemAt(pos)); }
+    std::optional<Layer> currentLayer() const { return layerOf(currentItem()); }
     /// What the objects of a layer are read from.
     std::shared_ptr<const AnnotationStore> storeOfLayer(int key) const { return storeOf(layers_.at(key)); }
     /// Key of a group from its number in the store or the curation database; -1 if not listed.
@@ -143,6 +144,7 @@ private:
         bool loaded() const { return parts[0].set != nullptr; }
     };
     int storeOf(const QTreeWidgetItem* item) const;
+    std::optional<Layer> layerOf(const QTreeWidgetItem* item) const;
     void removeLayer(int key);
     void removeGroup(int key);
     int addLayer(int source, const AnnotationStore::Layer& layer, bool editable);

@@ -15,6 +15,8 @@
 #include <QSettings>
 
 #include "annot/geojson.h"
+#include "convert/layer_to_mask.h"
+#include "convert/mask_tracer.h"
 #include "ui/help_window.h"
 #include "ui/icons.h"
 
@@ -45,13 +47,13 @@ void addHelp(QDialog* d, QDialogButtonBox* buttons, const char* topic) {
     QObject::connect(buttons, &QDialogButtonBox::helpRequested, d, [topic] { HelpWindow::open(topic); });
 }
 
-/// Name and folder of a database file.
+/// Name and folder of a file named after the slide.
 struct FileForm {
     QLineEdit *name = new QLineEdit, *folder = new QLineEdit;
     QLabel* hint = note({});
-    QString slide;
+    QString slide, suffix;
 
-    FileForm(QDialog* d, QFormLayout* form, const AnnotationActions::Slide& s) : slide(s.name) {
+    FileForm(QDialog* d, QFormLayout* form, const AnnotationActions::Slide& s, const QString& suffix = ".ann.sqlite") : slide(s.name), suffix(suffix) {
         name->setObjectName("name"), folder->setObjectName("folder"), hint->setObjectName("hint");
         folder->setText(toText(s.folder()));
         folder->setMinimumWidth(340);
@@ -62,14 +64,14 @@ struct FileForm {
         form->addRow(QObject::tr("&Folder"), row);
         form->addRow(QString(), hint);
         QObject::connect(browse, &QPushButton::clicked, d, [=, this] {
-            const QString f = QFileDialog::getExistingDirectory(d, QObject::tr("Folder for the database"), folder->text());
+            const QString f = QFileDialog::getExistingDirectory(d, QObject::tr("Folder"), folder->text());
             if (!f.isEmpty()) folder->setText(f);
         });
     }
     /// The file, or nothing while it cannot be made; says why.
     std::optional<std::filesystem::path> file() const {
         std::filesystem::path path;
-        const QString why = AnnotationActions::refusal(name->text(), folder->text(), slide, &path);
+        const QString why = AnnotationActions::refusal(name->text(), folder->text(), slide, &path, suffix);
         hint->setText(!why.isEmpty() ? why : name->text().trimmed().isEmpty() ? QString() : QObject::tr("File: %1").arg(toText(path.filename())));
         return why.isEmpty() && !name->text().trimmed().isEmpty() ? std::optional(path) : std::nullopt;
     }
@@ -77,9 +79,8 @@ struct FileForm {
 
 }  // namespace
 
-AnnotationActions::AnnotationActions(AnnotationPanel* panel, Editor* editor, std::function<Slide()> slide,
-                                     std::function<bool(const std::filesystem::path&)> open, QWidget* window)
-    : QObject(window), panel_(panel), editor_(editor), slide_(std::move(slide)), open_(std::move(open)), window_(window) {
+AnnotationActions::AnnotationActions(AnnotationPanel* panel, MaskPanel* masks, Editor* editor, std::function<Slide()> slide, Open open, Open openMask, QWidget* window)
+    : QObject(window), panel_(panel), masks_(masks), editor_(editor), slide_(std::move(slide)), open_(std::move(open)), openMask_(std::move(openMask)), window_(window) {
     const auto make = [this](const QString& text, const char* key, auto&& f) {
         auto* a = new QAction(text, this);
         if (key[0]) a->setShortcut(QKeySequence(key));
@@ -97,6 +98,14 @@ AnnotationActions::AnnotationActions(AnnotationPanel* panel, Editor* editor, std
     });
     import_ = make(tr("&Import GeoJSON…"), "", [this] { importGeoJson(current()); });
     export_ = make(tr("&Export as GeoJSON…"), "", [this] { exportGeoJson(current(), -1); });
+    exportMask_ = make(tr("Export layer as mas&k…"), "", [this] {
+        if (const auto l = currentLayer()) exportMask(l->key);
+    });
+    convertMask_ = make(tr("Con&vert mask to annotations…"), "", [this] {
+        if (const auto m = masks_->current()) convertMask(m->key);
+    });
+    connect(masks_, &MaskPanel::listChanged, this, &AnnotationActions::refresh);
+    connect(masks_, &MaskPanel::convertRequested, this, &AnnotationActions::convertMask);
     move_ = make(tr("Copy or &move selected to…"), "Ctrl+M", [this] { moveSelected(); });
     connect(editor_, &Editor::changed, this, &AnnotationActions::refresh);
     connect(editor_, &Editor::selectionChanged, this, &AnnotationActions::refresh);
@@ -109,6 +118,19 @@ int AnnotationActions::current() const {
     if (const auto l = panel_->layerOfGroup(editor_->target())) return l->source;
     const auto stores = panel_->stores();
     return stores.empty() ? -1 : stores[0].source;
+}
+
+std::optional<AnnotationPanel::Layer> AnnotationActions::currentLayer() const {
+    if (const auto l = panel_->currentLayer()) return l;
+    const int source = current();
+    if (const auto l = panel_->layerOfGroup(editor_->target()); l && l->source == source) return l;
+    std::optional<AnnotationPanel::Layer> only;
+    for (const auto& l : panel_->layers()) {
+        if (l.source != source) continue;
+        if (only) return {};
+        only = l;
+    }
+    return only;
 }
 
 QString AnnotationActions::nameOf(int source) const {
@@ -128,6 +150,10 @@ void AnnotationActions::refresh() {
     saveAs_->setText(tr("Save%1 &as new database…").arg(of)), close_->setText(tr("&Close database%1").arg(of));
     export_->setText(tr("&Export%1 as GeoJSON…").arg(of));
     for (auto* a : {saveAs_, close_, layer_, import_, export_}) a->setEnabled(any);
+    const auto layer = currentLayer();
+    exportMask_->setEnabled(layer.has_value());
+    exportMask_->setText(tr("Export layer%1 as mas&k…").arg(layer ? QString(" “%1”").arg(QString(layer->name).replace('&', "&&")) : QString()));
+    convertMask_->setEnabled(masks_->current().has_value());
     group_->setEnabled(panel_->layerOfGroup(editor_->target()).has_value());
     move_->setEnabled(!editor_->selection().empty());
 }
@@ -137,7 +163,7 @@ void AnnotationActions::fill(QMenu* menu) const {
     menu->addSeparator();
     menu->addActions({layer_, group_, move_});
     menu->addSeparator();
-    menu->addActions({import_, export_});
+    menu->addActions({import_, export_, exportMask_, convertMask_});
 }
 
 void AnnotationActions::contextMenu(const QPoint& at) {
@@ -168,6 +194,7 @@ void AnnotationActions::contextMenu(const QPoint& at) {
         });
         menu.addAction(layer->copy ? tr("Delete the editable copy…") : tr("Delete layer…"), this, [=, this] { removeLayer(key); })->setEnabled(layer->editable);
         menu.addAction(tr("Export layer as GeoJSON…"), this, [=, this] { exportGeoJson(source, key); });
+        menu.addAction(tr("Export layer as mask…"), this, [=, this] { exportMask(key); });
     } else {
         const bool edits = editor_->unsavedInStore(source) > 0;
         menu.addAction(tr("Save database"), this, [=, this] { editor_->saveStore(source); })->setEnabled(edits);
@@ -199,12 +226,12 @@ bool AnnotationActions::confirm(const QString& title, const QString& question, c
 
 // -- databases
 
-QString AnnotationActions::refusal(const QString& name, const QString& folder, const QString& slide, std::filesystem::path* path) {
+QString AnnotationActions::refusal(const QString& name, const QString& folder, const QString& slide, std::filesystem::path* path, const QString& suffix) {
     const QString n = name.trimmed();
     if (n.contains('/') || n.contains('\\') || n.startsWith('.')) return tr("The name cannot contain slashes or begin with a dot.");
     if (!QFileInfo(folder).isDir()) return tr("This folder does not exist.");
     if (!QFileInfo(folder).isWritable()) return tr("Nothing can be written in this folder.");
-    *path = toPath(QDir(folder).filePath(slide + "." + n + ".ann.sqlite"));
+    *path = toPath(QDir(folder).filePath(slide + "." + n + suffix));
     // never replaced: it could be one of COMPASS
     if (!n.isEmpty() && std::filesystem::exists(*path)) return tr("%1 exists already. Choose another name.").arg(toText(path->filename()));
     return {};
@@ -372,6 +399,15 @@ void AnnotationActions::moveSelected() {
     if (d.exec() == QDialog::Accepted) editor_->transfer(objects, chosen, moving);
 }
 
+/// The name, with a number if the database has a layer of that name.
+QString AnnotationActions::freeLayerName(int source, const QString& base) const {
+    const auto all = panel_->layers();
+    QString name = base;
+    const auto taken = [&] { return std::any_of(all.begin(), all.end(), [&](const auto& l) { return l.source == source && l.name == name; }); };
+    for (int i = 2; taken(); ++i) name = QString("%1 %2").arg(base).arg(i);
+    return name;
+}
+
 // -- GeoJSON
 
 void AnnotationActions::importGeoJson(int source) {
@@ -386,13 +422,7 @@ void AnnotationActions::importGeoJson(int source) {
         const QString why = QString::fromStdString(read.why);
         if (read.objects.empty()) return emit message(tr("Nothing was imported: %1.").arg(why.isEmpty() ? tr("the file has no objects") : why), true);
         // a name that is free
-        const QString base = QFileInfo(from).completeBaseName();
-        QString name = base;
-        const auto taken = [&] {
-            const auto all = panel_->layers();
-            return std::any_of(all.begin(), all.end(), [&](const auto& l) { return l.source == source && l.name == name; });
-        };
-        for (int i = 2; taken(); ++i) name = QString("%1 %2").arg(base).arg(i);
+        const QString name = freeLayerName(source, QFileInfo(from).completeBaseName());
         if (!editor_->importLayer(source, name, read.groups, read.objects)) return;
         if (read.refused) emit message(tr("Imported %1 objects into “%2”. %3 were left out; the first because %4.").arg(read.objects.size()).arg(name).arg(read.refused).arg(why), true);
         else emit message(tr("Imported %1 objects into “%2”").arg(read.objects.size()).arg(name), false);
@@ -423,6 +453,140 @@ void AnnotationActions::exportGeoJson(int source, int layer) {
             emit message(tr("Wrote %1 objects to %2").arg(QLocale().toString(qlonglong(n)), QFileInfo(to).fileName()), false);
     } catch (const std::exception& e) {
         emit message(tr("Not exported: %1.").arg(QString::fromUtf8(e.what())), true);
+    }
+}
+
+// -- masks
+
+void AnnotationActions::exportMask(int key) {
+    const auto layer = panel_->layer(key);
+    Slide slide = slide_();
+    if (!layer || slide.name.isEmpty()) return;
+    if (layer->groups.empty() || layer->groups.size() > 255)
+        return emit message(layer->groups.empty() ? tr("“%1” has no groups.").arg(layer->name) : tr("“%1” has %2 groups; a mask has room for 255.").arg(layer->name).arg(layer->groups.size()), true);
+    // beside the slide, where it is found again
+    if (const auto beside = slide.path.parent_path(); QFileInfo(toText(beside)).isWritable()) slide.folder = [beside] { return beside; };
+    QDialog d(window_);
+    d.setObjectName("exportMask");
+    d.setWindowTitle(tr("Export “%1” as mask").arg(layer->name));
+    auto* form = new QFormLayout(&d);
+    const FileForm file(&d, form, slide, LabelMap::kSuffix);
+    file.name->setText(QString(layer->name).replace('/', '-').replace('\\', '-'));
+    form->addRow(note(tr("Every group becomes a label, also hidden ones. Where groups overlap, the later one in the list wins. Points and lines are left out.")));
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* save = buttons->addButton(tr("Export"), QDialogButtonBox::AcceptRole);
+    addHelp(&d, buttons, "masks.md#export-a-layer-as-a-mask");
+    form->addRow(buttons);
+    const auto check = [&, save] { save->setEnabled(file.file().has_value()); };
+    for (auto* e : {file.name, file.folder}) connect(e, &QLineEdit::textChanged, &d, check);
+    check();
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    if (d.exec() != QDialog::Accepted) return;
+    const auto path = file.file();
+    if (!path) return;
+
+    const auto store = panel_->storeOfLayer(key);
+    LayerToMask work;
+    work.store = store->path(), work.storeName = store->path().filename().string();
+    work.layer = layer->id, work.layerName = layer->name.toStdString(), work.slide = slide.path;
+    for (const auto& g : layer->groups) {
+        LayerToMask::Group to{g.id, g.name.toStdString(), g.color.rgb()};
+        for (const auto& l : store->layers())
+            for (const auto& from : l.groups)
+                if (from.id == g.id) to.label = from.label;
+        work.groups.push_back(std::move(to));
+    }
+    try {
+        LayerToMask::Result result;
+        if (!editor_->inBackground(tr("Export as mask"), tr("Writing %1…").arg(toText(path->filename())), [&](const Progress& progress) { result = work.write(*path, progress); })) return;
+        openMask_(*path);
+        QString text = tr("Wrote %1").arg(toText(path->filename()));
+        const QLocale locale;
+        if (result.leftOut) text += tr(". Left out, as they have no area: %1 points, lines or circles").arg(locale.toString(qlonglong(result.leftOut)));
+        if (result.overlapping) text += tr(". Groups overlap in %1 pixels; the later group has them").arg(locale.toString(qlonglong(result.overlapping)));
+        emit message(text, false);
+    } catch (const std::exception& e) {
+        emit message(tr("Not exported: %1.").arg(QString::fromUtf8(e.what())), true);
+    }
+}
+
+void AnnotationActions::convertMask(int key) {
+    const Slide slide = slide_();
+    const auto all = masks_->masks();
+    const auto mask = std::find_if(all.begin(), all.end(), [&](const auto& m) { return m.key == key; });
+    if (mask == all.end() || slide.name.isEmpty()) return;
+    QDialog d(window_);
+    d.setObjectName("convertMask");
+    d.setWindowTitle(tr("Convert “%1” to annotations").arg(mask->name));
+    auto* form = new QFormLayout(&d);
+    auto* layer = new QLineEdit;
+    auto* into = new QComboBox;
+    layer->setObjectName("layer"), into->setObjectName("into");
+    into->setMinimumWidth(300);
+    for (const auto& s : panel_->stores()) into->addItem(tr("%1 (database)").arg(s.name), s.source);
+    into->addItem(tr("New database…"), -1);
+    into->setCurrentIndex(std::max(0, into->findData(current())));
+    form->addRow(tr("New &layer"), layer);
+    form->addRow(tr("&Into"), into);
+    const int first = form->rowCount();
+    const FileForm file(&d, form, slide);
+    file.name->setText(mask->name);
+    const int last = form->rowCount();
+    auto* where = note({});
+    form->addRow(where);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* convert = buttons->addButton(tr("Convert"), QDialogButtonBox::AcceptRole);
+    addHelp(&d, buttons, "masks.md#convert-a-mask-to-annotations");
+    form->addRow(buttons);
+    const auto check = [&, layer, into, convert] {
+        const bool fresh = into->currentData().toInt() < 0, ready = file.file().has_value();
+        convert->setEnabled(!layer->text().trimmed().isEmpty() && (!fresh || ready));
+    };
+    const auto choose = [&, layer, into, form, where, first, last] {
+        const int source = into->currentData().toInt();
+        for (int row = first; row < last; ++row) form->setRowVisible(row, source < 0);
+        const QString made = tr("Every label becomes a group, and every connected region a polygon.");
+        where->setText(source < 0 || editor_->isOwn(source) ? made : made + " " + tr("The layer is stored in the curation file beside the annotation file, which is not changed."));
+        layer->setText(freeLayerName(source, mask->name));
+        check();
+    };
+    choose();
+    connect(into, &QComboBox::currentIndexChanged, &d, choose);
+    for (auto* e : {layer, file.name, file.folder}) connect(e, &QLineEdit::textChanged, &d, check);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    if (d.exec() != QDialog::Accepted) return;
+    try {
+        TracedMask traced;
+        if (!editor_->inBackground(tr("Convert mask"), tr("Reading “%1”…").arg(mask->name), [&](const Progress& progress) { traced = traceMask(*mask->map->pyramid(), progress); })) return;
+        if (!traced.size()) return emit message(tr("“%1” is all background.").arg(mask->name), true);
+        // the labels named, and any other that occurs
+        std::vector<std::string> groups;
+        std::array<size_t, 256> group{};
+        QJsonObject labels;
+        const auto count = traced.countByLabel();
+        for (int value = 1; value < 256; ++value) {
+            if (!count[size_t(value)] && !mask->map->labels().contains(value)) continue;
+            const Label l = mask->map->label(value);
+            group[size_t(value)] = groups.size();
+            groups.push_back(l.name);
+            labels[QString::number(value)] = QJsonObject{{"name", QString::fromStdString(l.name)}, {"color", QColor::fromRgb(l.color).name()}};
+        }
+        int source = into->currentData().toInt();
+        if (source < 0) {
+            const auto path = file.file();
+            if (!path) return;
+            Sidecar::create(*path, file.name->text().trimmed().toStdString(), slide.info);
+            QSettings().setValue("databaseFolder", file.folder->text());
+            if (!open_(*path)) return;
+            source = panel_->stores().back().source;  // numbers only grow
+        }
+        const QString name = layer->text().trimmed();
+        if (editor_->importLayer(source, name, groups, traced.size(), [&](size_t i) { return Sidecar::NewObject{group[traced.label(i)], traced.geometry(i), {}, {}}; }, labels))
+            emit message(tr("Made %1 polygons in “%2”").arg(QLocale().toString(qlonglong(traced.size())), name), false);
+    } catch (const std::exception& e) {
+        emit message(tr("Not converted: %1.").arg(QString::fromUtf8(e.what())), true);
     }
 }
 

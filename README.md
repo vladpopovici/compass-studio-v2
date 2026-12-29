@@ -1,7 +1,7 @@
 # compass-studio v2
 
-A native viewer for COMPASS whole-slide images and their annotations, in C++ and
-Qt 6. It needs no GPU, and uses one when there is one.
+A native viewer for [COMPASS](https://github.com/vladpopovici/COMPASS) whole-slide images 
+and their annotations, in C++ and Qt 6. It needs no GPU, and uses one when there is one.
 
 ![The main window: a slide with nuclei, glands and an immune infiltrate outlined and coloured by group, the annotation tree on the left, the properties of the selected nucleus and the list of objects on the right](docs/screenshot.png)
 
@@ -14,11 +14,12 @@ Qt 6. It needs no GPU, and uses one when there is one.
 - Your own annotation databases are edited directly; those of COMPASS are never changed.
 - A list of objects to filter, sort and go through one by one; a measuring tool, an
   overview map and a scale bar.
+- Masks (the object maps of COMPASS) over the slide; layers become masks and masks become layers.
 - GeoJSON import and export in the format of QuPath.
 - Everything stays on your machine: the application makes no network connections.
 
-**State: in development.** It reads 8-bit RGB images. Label maps, multichannel images
-and the final look come next. The browser version,
+**State: in development.** It reads 8-bit RGB images. Multichannel images and the final
+look come next. The browser version,
 [compass-studio](https://github.com/vladpopovici/compass-studio), gets fixes only.
 
 ## Documentation

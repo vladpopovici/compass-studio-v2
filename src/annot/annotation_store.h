@@ -29,6 +29,9 @@ public:
     struct Group {
         int64_t id;
         std::string name;
+        // of a layer made from a mask: what the group was there
+        int label = 0;
+        std::optional<uint32_t> color = {};  // 0xffRRGGBB
     };
     struct Layer {
         int64_t id;

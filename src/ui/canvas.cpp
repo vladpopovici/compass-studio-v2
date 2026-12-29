@@ -17,7 +17,14 @@ namespace cs {
 namespace {
 
 constexpr size_t kTileMemory = size_t(768) << 20;
+constexpr size_t kMaskMemory = size_t(128) << 20;  // per mask
 constexpr double kMaxScale = 32;
+
+double sharpnessOf(const TilePlan& plan, const std::vector<MaskPlan>& masks) {
+    double least = plan.sharpness();
+    for (const auto& m : masks) least = std::min(least, m.tiles.sharpness());
+    return least;
+}
 
 double msSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -47,10 +54,11 @@ protected:
         TilePlan plan;
         if (canvas_->tiles_) plan = planTiles(*canvas_->tiles_, view);
         auto& f = canvas_->frame_;
-        f.draw = drawOnCpu(plan, canvas_->scene_, view, reinterpret_cast<uint32_t*>(image_.bits()));
+        const auto masks = canvas_->planMasks(view);
+        f.draw = drawOnCpu(plan, canvas_->scene_, view, reinterpret_cast<uint32_t*>(image_.bits()), masks);
         image_.setDevicePixelRatio(devicePixelRatioF());
         QPainter(this).drawImage(0, 0, image_);
-        f.sharpness = plan.sharpness();
+        f.sharpness = sharpnessOf(plan, masks);
         f.complete = f.sharpness == 1;
         f.totalMs = msSince(start);
         ++f.number;
@@ -89,9 +97,10 @@ protected:
         TilePlan plan;
         if (canvas_->tiles_) plan = planTiles(*canvas_->tiles_, view);
         auto& f = canvas_->frame_;
-        const bool more = gpu_->draw(plan, canvas_->scene_, view, &f.draw);
+        const auto masks = canvas_->planMasks(view);
+        const bool more = gpu_->draw(plan, canvas_->scene_, view, &f.draw, masks);
         if (canvas_->measuring_) context()->functions()->glFinish();
-        f.sharpness = plan.sharpness();
+        f.sharpness = sharpnessOf(plan, masks);
         f.complete = f.sharpness == 1 && !more;
         f.totalMs = msSince(start);
         ++f.number;
@@ -148,11 +157,33 @@ void Canvas::setRenderer(Renderer renderer) {
 
 void Canvas::setImage(std::shared_ptr<const ZarrPyramid> image) {
     scene_.groups.clear();
+    masks_.clear();
     // leave half the cores to drawing
     const int threads = std::clamp(int(std::thread::hardware_concurrency()) / 2, 2, 8);
     tiles_ = image ? std::make_unique<TileCache>(std::move(image), threads, kTileMemory) : nullptr;
     if (tiles_) connect(tiles_.get(), &TileCache::tileReady, this, &Canvas::refresh, Qt::QueuedConnection);
     fit();
+}
+
+void Canvas::setMasks(const std::vector<Mask>& masks) {
+    std::vector<MaskTiles> now;
+    for (const auto& m : masks) {
+        const auto had = std::find_if(masks_.begin(), masks_.end(), [&](const auto& t) { return t.mask.labels == m.labels; });
+        MaskTiles t{m, had == masks_.end() ? nullptr : std::move(had->tiles)};
+        if (!t.tiles) {
+            t.tiles = std::make_unique<TileCache>(m.labels, 2, kMaskMemory);
+            connect(t.tiles.get(), &TileCache::tileReady, this, &Canvas::refresh, Qt::QueuedConnection);
+        }
+        now.push_back(std::move(t));
+    }
+    masks_ = std::move(now);
+    refresh();
+}
+
+std::vector<MaskPlan> Canvas::planMasks(const View& view) const {
+    std::vector<MaskPlan> out;
+    for (const auto& m : masks_) out.push_back({planTiles(*m.tiles, view), m.mask.colors});
+    return out;
 }
 
 void Canvas::setGroups(std::vector<GroupLayer> groups) {

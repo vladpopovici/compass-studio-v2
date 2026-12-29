@@ -86,7 +86,7 @@ int AnnotationPanel::addLayer(int source, const AnnotationStore::Layer& layer, b
 void AnnotationPanel::addGroup(int layer, const AnnotationStore::Group& group) {
     auto& l = layers_.at(layer);
     const int key = nextKey_++;
-    const QColor color(kPalette[l.groups.size() % std::size(kPalette)]);
+    const QColor color(group.color.value_or(kPalette[l.groups.size() % std::size(kPalette)]));
     auto* item = new QTreeWidgetItem(l.item, {QString::fromStdString(group.name)});
     item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
     item->setCheckState(0, Qt::Unchecked);
@@ -286,8 +286,8 @@ std::optional<AnnotationPanel::Layer> AnnotationPanel::layerOfGroup(int group) c
     return g == groups_.end() ? std::nullopt : layer(g->second.layer);
 }
 
-std::optional<AnnotationPanel::Layer> AnnotationPanel::layerAt(const QPoint& pos) const {
-    for (auto* item = itemAt(pos); item; item = item->parent())
+std::optional<AnnotationPanel::Layer> AnnotationPanel::layerOf(const QTreeWidgetItem* item) const {
+    for (; item; item = item->parent())
         for (const auto& [key, l] : layers_)
             if (l.item == item) return layer(key);
     return {};

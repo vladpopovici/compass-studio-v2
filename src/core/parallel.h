@@ -16,4 +16,7 @@ void parallelFor(int count, const std::function<void(int)>& body);
 /// waits for it. For background work.
 void parallelForInBackground(int count, const std::function<void(int)>& body);
 
+/// The same for work that can fail: the first exception ends it and is thrown again here.
+void parallelTasks(int count, const std::function<void(int)>& body);
+
 }  // namespace cs

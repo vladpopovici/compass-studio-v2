@@ -23,6 +23,7 @@ using GL = QOpenGLFunctions_3_3_Core;
 constexpr size_t kUploadPiece = 16u << 20;  // bytes of polygons
 constexpr double kUploadMs = 20;            // per frame, spent on such pieces
 constexpr int kTilesPerFrame = 8;
+constexpr int kMaskTilesPerFrame = 24;  // a quarter of the size, mostly less
 constexpr size_t kMaxTextures = 512;  // 1 MB each
 constexpr GLuint kRestart = 0xffffffffu;
 
@@ -56,19 +57,28 @@ struct PolygonBuffers {
 
 struct GpuRenderer::Impl {
     GL* gl = nullptr;
-    std::unique_ptr<QOpenGLShaderProgram> tiles, shapes, points, cover, overlay;
+    std::unique_ptr<QOpenGLShaderProgram> tiles, masks, shapes, points, cover, overlay;
     GLuint empty = 0;  // vertex array without attributes
-    GLuint marks = 0;
+    GLuint marks = 0, maskColors = 0;
     int marksWidth = 0, marksHeight = 0;
     std::vector<uint32_t> markPixels;
 
+    /// A tile of the image or of a mask.
+    struct TextureKey {
+        uint64_t source;  // TileCache::id
+        TileKey tile;
+        bool operator==(const TextureKey&) const = default;
+    };
+    struct TextureKeyHash {
+        size_t operator()(const TextureKey& k) const { return TileKeyHash()(k.tile) ^ size_t(k.source * 0x9e3779b97f4a7c15ull); }
+    };
     struct Texture {
         GLuint id;
-        std::list<TileKey>::iterator use;
+        std::list<TextureKey>::iterator use;
     };
-    std::unordered_map<TileKey, Texture, TileKeyHash> textures;
-    std::list<TileKey> uses;
-    const TileCache* image = nullptr;  // the textures are of this one
+    std::unordered_map<TextureKey, Texture, TextureKeyHash> textures;
+    std::list<TextureKey> uses;
+    std::vector<uint64_t> sources;  // the textures are of these
     std::unordered_map<const PolygonSet*, PolygonBuffers> polygons;
 
     ~Impl() {
@@ -76,13 +86,22 @@ struct GpuRenderer::Impl {
         clearTextures();
         for (auto& [k, p] : polygons) release(p);
         gl->glDeleteTextures(1, &marks);
+        gl->glDeleteTextures(1, &maskColors);
         gl->glDeleteVertexArrays(1, &empty);
     }
 
-    void clearTextures() {
-        for (auto& [k, t] : textures) gl->glDeleteTextures(1, &t.id);
-        textures.clear();
-        uses.clear();
+    void clearTextures() { keepTextures({}); }
+
+    /// Deletes the textures of all other sources.
+    void keepTextures(std::vector<uint64_t> of) {
+        if (of == sources) return;
+        sources = std::move(of);
+        std::erase_if(textures, [&](const auto& e) {
+            if (std::find(sources.begin(), sources.end(), e.first.source) != sources.end()) return false;
+            gl->glDeleteTextures(1, &e.second.id);
+            uses.erase(e.second.use);
+            return true;
+        });
     }
 
     void release(PolygonBuffers& p) {
@@ -101,6 +120,18 @@ struct GpuRenderer::Impl {
     }
 
     GLuint makeTexture(int w, int h, const uint32_t* pixels, GLint filter) {
+        const GLuint id = emptyTexture(filter);
+        gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
+        return id;
+    }
+    GLuint makeLabels(int w, int h, const uint8_t* labels) {
+        const GLuint id = emptyTexture(GL_NEAREST);
+        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, labels);
+        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        return id;
+    }
+    GLuint emptyTexture(GLint filter) {
         GLuint id = 0;
         gl->glGenTextures(1, &id);
         gl->glBindTexture(GL_TEXTURE_2D, id);
@@ -108,12 +139,11 @@ struct GpuRenderer::Impl {
         gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
         gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
         return id;
     }
 
     /// The tile's texture, or 0 when this frame's uploads are used up.
-    GLuint texture(const TileKey& key, const Tile& tile, int& uploads) {
+    GLuint texture(const TextureKey& key, const Tile& tile, int& uploads) {
         if (const auto it = textures.find(key); it != textures.end()) {
             uses.splice(uses.begin(), uses, it->second.use);
             return it->second.id;
@@ -121,7 +151,7 @@ struct GpuRenderer::Impl {
         if (uploads <= 0) return 0;
         --uploads;
         uses.push_front(key);
-        const GLuint id = makeTexture(tile.width, tile.height, tile.pixels.data(), GL_LINEAR);
+        const GLuint id = tile.labels.empty() ? makeTexture(tile.width, tile.height, tile.pixels.data(), GL_LINEAR) : makeLabels(tile.width, tile.height, tile.labels.data());
         textures[key] = {id, uses.begin()};
         while (uses.size() > kMaxTextures) {
             const auto old = textures.find(uses.back());
@@ -237,6 +267,8 @@ void GpuRenderer::initialize() {
             gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
         })";
     d.tiles = Impl::program(rectangle, "uniform sampler2D image; uniform float opacity; in vec2 uv; out vec4 color; void main() { color = vec4(mix(vec3(1.0), texture(image, uv).rgb, opacity), 1.0); }");
+    // the label of the pixel, then its colour; not shown: transparent
+    d.masks = Impl::program(rectangle, "uniform sampler2D image; uniform sampler2D colors; uniform float opacity; in vec2 uv; out vec4 color; void main() { color = texelFetch(colors, ivec2(int(texture(image, uv).r * 255.0 + 0.5), 0), 0); if (color.a == 0.0) discard; color.a = opacity; }");
     d.cover = Impl::program(rectangle, "uniform vec4 fill; in vec2 uv; out vec4 color; void main() { color = fill; }");
     d.overlay = Impl::program(rectangle, "uniform sampler2D image; uniform float opacity; in vec2 uv; out vec4 color; void main() { color = texture(image, uv); if (color.a == 0.0) discard; color.a = opacity; }");
     d.shapes = Impl::program(R"(
@@ -261,7 +293,7 @@ void GpuRenderer::initialize() {
     d.gl->glGenVertexArrays(1, &d.empty);
 }
 
-bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& view, DrawStats* stats) {
+bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& view, DrawStats* stats, const std::vector<MaskPlan>& masks) {
     auto& d = *impl_;
     GL* gl = d.gl;
     auto start = std::chrono::steady_clock::now();
@@ -273,30 +305,51 @@ bool GpuRenderer::draw(const TilePlan& plan, const Scene& scene, const View& vie
     gl->glClearColor(channel(bg, 16), channel(bg, 8), channel(bg, 0), 1);
     gl->glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
-    if (d.image != plan.source) {
-        d.clearTextures();
-        d.image = plan.source;
-    }
+    std::vector<uint64_t> sources;
+    if (plan.source) sources.push_back(plan.source->id());
+    for (const auto& m : masks) sources.push_back(m.tiles.source->id());
+    d.keepTextures(std::move(sources));
     bool more = false;
     int uploads = kTilesPerFrame;
     gl->glBindVertexArray(d.empty);
     d.tiles->bind();
     d.tiles->setUniformValue("size", float(view.width), float(view.height));
     d.tiles->setUniformValue("opacity", scene.style.imageOpacity);
-    for (const auto& q : plan.quads) {
-        if (!q.tile) continue;
-        const GLuint id = d.texture(q.source, *q.tile, uploads);
-        if (!id) {
-            more = true;
-            continue;
+    const auto drawTiles = [&](const TilePlan& p, QOpenGLShaderProgram& with) {
+        for (const auto& q : p.quads) {
+            if (!q.tile || q.tile->blank()) continue;
+            const GLuint id = d.texture({p.source->id(), q.source}, *q.tile, uploads);
+            if (!id) {
+                more = true;
+                continue;
+            }
+            const double down = double(1 << q.source.level);
+            const auto u = [&](int x) { return float(((view.x + x / view.scale) / down - double(q.source.col) * p.tileSize) / q.tile->width); };
+            const auto v = [&](int y) { return float(((view.y + y / view.scale) / down - double(q.source.row) * p.tileSize) / q.tile->height); };
+            gl->glBindTexture(GL_TEXTURE_2D, id);
+            with.setUniformValue("rect", float(q.x0), float(q.y0), float(q.x1), float(q.y1));
+            with.setUniformValue("part", u(q.x0), v(q.y0), u(q.x1), v(q.y1));
+            gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
-        const double down = double(1 << q.source.level);
-        const auto u = [&](int x) { return float(((view.x + x / view.scale) / down - double(q.source.col) * plan.tileSize) / q.tile->width); };
-        const auto v = [&](int y) { return float(((view.y + y / view.scale) / down - double(q.source.row) * plan.tileSize) / q.tile->height); };
-        gl->glBindTexture(GL_TEXTURE_2D, id);
-        d.tiles->setUniformValue("rect", float(q.x0), float(q.y0), float(q.x1), float(q.y1));
-        d.tiles->setUniformValue("part", u(q.x0), v(q.y0), u(q.x1), v(q.y1));
-        gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    };
+    drawTiles(plan, *d.tiles);
+    if (!masks.empty() && scene.style.maskOpacity > 0) {
+        gl->glEnable(GL_BLEND);
+        gl->glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);  // the picture stays opaque
+        d.masks->bind();
+        d.masks->setUniformValue("size", float(view.width), float(view.height));
+        d.masks->setUniformValue("opacity", scene.style.maskOpacity);
+        d.masks->setUniformValue("colors", 1);
+        uploads = kMaskTilesPerFrame;
+        for (const auto& m : masks) {
+            gl->glActiveTexture(GL_TEXTURE1);
+            if (!d.maskColors) d.maskColors = d.makeTexture(256, 1, m.colors->data(), GL_NEAREST);
+            gl->glBindTexture(GL_TEXTURE_2D, d.maskColors);
+            gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, m.colors->data());
+            gl->glActiveTexture(GL_TEXTURE0);
+            drawTiles(m.tiles, *d.masks);
+        }
+        gl->glDisable(GL_BLEND);
     }
     if (stats) stats->imageMs = msSince(start);
 

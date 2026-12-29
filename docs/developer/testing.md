@@ -4,7 +4,7 @@
 
 | Program | What it tests |
 |---|---|
-| `core_tests` | databases, editing, geometry, GeoJSON and the CPU renderer, without a window |
+| `core_tests` | databases, editing, geometry, GeoJSON, masks and the CPU renderer, without a window |
 | `ui_tests` | the window: clicks, keys, dialogs, what is stored |
 | `docs_tests` | whether the guides match the application |
 
@@ -37,7 +37,8 @@ drawn by `tools/make_pictures.cpp`. `docs/screenshot.png` in the README is not a
     build/compass-studio-v2 SLIDE.zarr --all-annotations --renderer cpu --bench
 
 plays fixed views, shows every group and prints one JSON object per line. `--renderer gpu` does the same on the
-graphics card, and `--shots FOLDER` saves a picture of each view.
+graphics card, and `--shots FOLDER` saves a picture of each view. With a mask on the command line, the steps
+`masks-…` show it with everything else.
 
 - `complete_ms`: time until nothing is missing in the picture
 - `interval_ms`: time between frames while panning. The `p95` is what matters. The benchmark draws at most 75

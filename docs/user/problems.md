@@ -4,8 +4,8 @@
 
 - **"no readable zarr.json":** the folder is not an image, or files are missing. Select the
   folder ending in `.zarr` itself, not one inside it.
-- **"only 8-bit RGB images can be shown for now":** multichannel images and label maps are
-  not supported yet.
+- **"only 8-bit RGB images can be shown for now":** multichannel images are not supported yet.
+- **"this is a mask, not a slide":** open its slide first, then the mask with **File > Open mask…**.
 - **"unsupported image":** the image is stored in another way than COMPASS does it.
 
 ## No annotations are found
@@ -38,9 +38,9 @@ memory until you close the database or open another slide.
 
 ## Known limits
 
-- Images: 8-bit RGB only, no label maps or multichannel images.
+- Images: 8-bit RGB only, no multichannel images. Masks: up to 255 labels.
 - Circles and point sets are not shown.
-- Not tested: annotations on a network drive, high-density screens, exchange with QuPath itself.
+- Not tested: annotations and masks on a network drive, high-density screens, exchange with QuPath itself.
 
 ## Report a problem
 

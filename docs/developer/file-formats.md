@@ -18,6 +18,22 @@ A plain folder, `name.zarr`, in Zarr version 3:
 Anything else is refused with a message. `parseLevel` in `src/image/zarr_pyramid.cpp` has all
 conditions.
 
+## Masks
+
+`slide.something.map.zarr`, the object maps of COMPASS (`docs/maps.md` there), read and written by
+`src/image/label_map.cpp`. Like an image, but:
+
+- Each level is an array of height × width, `uint8`: one label per pixel, 0 for background. Level *n* takes
+  every 2ⁿ-th pixel of level 0; labels are never averaged.
+- The attribute `label_map` holds `version` 1, `labels` (`{"1": {"name": …, "color": "#rrggbb"}}`) and
+  `source`, which says what the mask was made from.
+- We write shards of 4096 px with tiles of 512 px and leave out those that are background only.
+
+A new mask is written to `.name.partial` and renamed at the end.
+
+The conversions follow the rules of COMPASS and must give the same pixels and polygons. If you change one,
+compare again.
+
 ## Annotation databases
 
 SQLite, `slide.ann.sqlite` or `slide.something.ann.sqlite`, schema version 1 of COMPASS:
@@ -30,6 +46,9 @@ SQLite, `slide.ann.sqlite` or `slide.something.ann.sqlite`, schema version 1 of 
 | `object_groups` | which group an object is in; only groups of one layer |
 | `objects_rtree` | R-tree over the bounding boxes, kept by triggers |
 | `scalar_attributes`, `object_scalar_sparse` | names of attributes; per object, their numbers as `uint32` and values as `float32` |
+
+A layer made from a mask has its labels in `meta`, under `label_table:` and the name of the layer, as COMPASS does:
+the exported mask then has the same numbers and colours.
 
 Coordinates are level-0 pixels. The type is 1 for a point, 3 for a line and 4 for a polygon; others are
 skipped. WKB is little-endian, and rings are closed.

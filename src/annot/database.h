@@ -74,5 +74,8 @@ private:
 
 std::string uriOf(const std::filesystem::path& path, const char* query);
 std::optional<ObjectInfo> readObject(const Database& db, int64_t id);
+/// Where COMPASS keeps the labels of a layer that was made from a mask: a key of the table
+/// meta, whose value is JSON, {"1": {"name": "tumor", "color": "#d62728"}, ...}.
+inline std::string labelTableKey(const std::string& layer) { return "label_table:" + layer; }
 
 }  // namespace cs

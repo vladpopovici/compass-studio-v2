@@ -179,7 +179,15 @@ QJsonObject toJson(const std::map<std::string, double>& values) {
     return out;
 }
 
+constexpr const char* kPutObject = "INSERT INTO objects(object_id, type_code, name, wkb, circle_r, min_x, min_y, max_x, max_y) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)";
+constexpr const char* kPutMember = "INSERT INTO object_groups(object_id, group_id) VALUES (?, ?)";
 int typeCode(const Geometry& g) { return g.type == Geometry::Type::Point ? 1 : g.type == Geometry::Type::Line ? 3 : 4; }
+
+void putObject(Query& put, Query& member, int64_t id, int64_t group, const Geometry& g, const std::optional<std::string>& name) {
+    const auto b = g.bounds();
+    put.reset().integer(id).integer(typeCode(g)).text(name).blob(toWkb(g)).real(b.x0).real(b.y0).real(b.x1).real(b.y1).run();
+    member.reset().integer(id).integer(group).run();
+}
 
 /// The path of the store a curation database belongs to; empty when it is none.
 std::string sourceOf(const std::filesystem::path& path) {
@@ -397,6 +405,22 @@ void Sidecar::setSavePoint(int64_t layer, int64_t revision) {
     Query(db_, "INSERT OR REPLACE INTO cs_saves(layer_id, revision) VALUES (?, ?)").integer(layer).integer(revision).run();
 }
 
+std::string Sidecar::layerName(int64_t layer) const {
+    Query q(db_, "SELECT name FROM layers WHERE layer_id = ?");
+    return q.integer(layer).next() ? q.textAt(0) : std::string();
+}
+
+QJsonObject Sidecar::labelTable(const char* from, const std::string& layer) const {
+    Query q(db_, (std::string("SELECT value FROM ") + from + ".meta WHERE key = ?").c_str());
+    return q.text(labelTableKey(layer)).next() ? QJsonDocument::fromJson(QByteArray::fromStdString(q.textAt(0))).object() : QJsonObject();
+}
+
+/// None: removed.
+void Sidecar::setLabelTable(const std::string& layer, const QJsonObject& table) {
+    if (table.isEmpty()) return Query(db_, "DELETE FROM main.meta WHERE key = ?").text(labelTableKey(layer)).run();
+    Query(db_, "INSERT OR REPLACE INTO main.meta(key, value) VALUES (?, ?)").text(labelTableKey(layer)).text(QJsonDocument(table).toJson(QJsonDocument::Compact).toStdString()).run();
+}
+
 int64_t Sidecar::layerOf(int64_t group) const {
     Query q(db_, "SELECT layer_id FROM groups WHERE group_id = ?");
     if (!q.integer(group).next()) throw std::runtime_error("the group does not exist any more");
@@ -422,10 +446,8 @@ Sidecar::Committed Sidecar::apply(const QJsonArray& ops, const QString& client, 
 }
 
 void Sidecar::insertObject(int64_t id, int64_t group, const Geometry& g, const std::optional<std::string>& name, const QJsonObject& values) {
-    const auto b = g.bounds();
-    Query(db_, "INSERT INTO objects(object_id, type_code, name, wkb, circle_r, min_x, min_y, max_x, max_y) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)")
-        .integer(id).integer(typeCode(g)).text(name).blob(toWkb(g)).real(b.x0).real(b.y0).real(b.x1).real(b.y1).run();
-    Query(db_, "INSERT INTO object_groups(object_id, group_id) VALUES (?, ?)").integer(id).integer(group).run();
+    Query put(db_, kPutObject), member(db_, kPutMember);
+    putObject(put, member, id, group, g, name);
     if (!values.isEmpty()) setValues(id, values);
 }
 
@@ -560,6 +582,7 @@ int64_t Sidecar::copyLayer(const std::string& from, int64_t source, std::optiona
         Query g(db_, sql("SELECT group_id, name FROM src.groups WHERE layer_id = ? ORDER BY group_id").c_str());
         for (g.integer(source); g.next();) groups.emplace_back(g.integerAt(0), g.textAt(1));
     }
+    setLabelTable(name, labelTable(from.c_str(), original));
     int64_t next = groups.empty() ? 0 : allocate("main.groups", "group_id", "last_group_id", int64_t(groups.size()));
     db_.run("CREATE TEMP TABLE gmap(old INTEGER PRIMARY KEY, new INTEGER)");
     for (const auto& [old, groupName] : groups) {
@@ -623,8 +646,13 @@ int64_t Sidecar::createLayer(const std::string& name, const std::vector<std::str
 
 int64_t Sidecar::createLayer(const std::string& name, const std::vector<std::string>& groups, const std::vector<NewObject>& objects,
                              const std::atomic<bool>* cancel) {
+    return createLayer(name, groups, objects.size(), [&](size_t i) { return objects[i]; }, {}, {cancel, nullptr});
+}
+
+int64_t Sidecar::createLayer(const std::string& name, const std::vector<std::string>& groups, size_t count, const std::function<NewObject(size_t)>& object,
+                             const QJsonObject& labels, const Progress& progress) {
     int64_t layer = 0;
-    transaction(cancel, [&] {
+    transaction(progress.cancel, [&] {
         if (Query(db_, "SELECT 1 FROM layers WHERE name = ?").text(name).next()) throw std::runtime_error("there is already a layer named " + name);
         layer = allocate("layers", "layer_id", "last_layer_id", 1);
         Query(db_, "INSERT INTO layers(layer_id, name) VALUES (?, ?)").integer(layer).text(name).run();
@@ -635,8 +663,17 @@ int64_t Sidecar::createLayer(const std::string& name, const std::vector<std::str
             Query(db_, "INSERT INTO groups(group_id, layer_id, name) VALUES (?, ?, ?)").integer(next++).integer(layer).text(g).run();
             names.append(QString::fromStdString(g));
         }
-        int64_t id = objects.empty() ? 0 : allocate("objects", "object_id", "last_object_id", int64_t(objects.size()));
-        for (const auto& o : objects) insertObject(id, first + int64_t(o.group), o.geometry, o.name, toJson(o.values)), ++id;
+        const int64_t id = count ? allocate("objects", "object_id", "last_object_id", int64_t(count)) : 0;
+        {
+            Query put(db_, kPutObject), member(db_, kPutMember);
+            for (size_t i = 0; i < count; ++i) {
+                const NewObject o = object(i);
+                putObject(put, member, id + int64_t(i), first + int64_t(o.group), o.geometry, o.name);
+                if (!o.values.empty()) setValues(id + int64_t(i), toJson(o.values));
+                if (i % 1000 == 0) progress.check(), progress.show(double(i) / double(count));
+            }
+        }
+        setLabelTable(name, labels);
         setSavePoint(layer, bump({QJsonObject{{"op", "create_layer"}, {"layer_id", qint64(layer)}, {"name", QString::fromStdString(name)}, {"groups", names}}}, {}, {}));
     });
     return layer;
@@ -658,6 +695,9 @@ void Sidecar::renameLayer(int64_t layer, const std::string& name) {
     transaction([&] {
         if (Query(db_, "SELECT 1 FROM layers WHERE name = ? AND layer_id != ?").text(name).integer(layer).next())
             throw std::runtime_error("there is already a layer named " + name);
+        const std::string before = layerName(layer);
+        const auto labels = labelTable("main", before);
+        setLabelTable(before, {}), setLabelTable(name, labels);
         Query(db_, "UPDATE layers SET name = ? WHERE layer_id = ?").text(name).integer(layer).run();
         bump({QJsonObject{{"op", "rename_layer"}, {"layer_id", qint64(layer)}, {"name", QString::fromStdString(name)}}}, {}, {});
     });
@@ -668,6 +708,13 @@ void Sidecar::renameGroup(int64_t group, const std::string& name) {
         const int64_t layer = layerOf(group);
         if (Query(db_, "SELECT 1 FROM groups WHERE layer_id = ? AND name = ? AND group_id != ?").integer(layer).text(name).integer(group).next())
             throw std::runtime_error("the layer already has a group named " + name);
+        Query old(db_, "SELECT name FROM groups WHERE group_id = ?");
+        old.integer(group).next();
+        const std::string in = layerName(layer);
+        auto labels = labelTable("main", in);
+        for (const auto& key : labels.keys())
+            if (auto label = labels[key].toObject(); label["name"].toString().toStdString() == old.textAt(0)) label["name"] = QString::fromStdString(name), labels[key] = label;
+        setLabelTable(in, labels);
         Query(db_, "UPDATE groups SET name = ? WHERE group_id = ?").text(name).integer(group).run();
         bump({QJsonObject{{"op", "rename_group"}, {"group_id", qint64(group)}, {"name", QString::fromStdString(name)}}}, {}, {});
     });
@@ -687,6 +734,7 @@ void Sidecar::removeObjects(const char* groups, int64_t id) {
 void Sidecar::removeLayer(int64_t layer, const std::atomic<bool>* cancel) {
     transaction(cancel, [&] {
         removeObjects("layer_id", layer);
+        setLabelTable(layerName(layer), {});
         Query(db_, "DELETE FROM layers WHERE layer_id = ?").integer(layer).run();
         bump({QJsonObject{{"op", "delete_layer"}, {"layer_id", qint64(layer)}}}, {}, {});
     });

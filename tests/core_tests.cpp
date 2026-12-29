@@ -17,7 +17,10 @@
 #include "annot/geojson.h"
 #include "annot/object_scan.h"
 #include "annot/sidecar.h"
+#include "convert/layer_to_mask.h"
+#include "convert/mask_tracer.h"
 #include "core/parallel.h"
+#include "image/label_map.h"
 #include "render/cpu_renderer.h"
 
 namespace {
@@ -529,9 +532,189 @@ void objectsAreScanned() {
     std::filesystem::remove(path);
 }
 
+/// An image folder with two levels and no tile: all background.
+void makeSlide(const std::filesystem::path& image, int width, int height) {
+    std::filesystem::create_directories(image);
+    std::ofstream(image / "zarr.json") << R"({"zarr_format":3,"node_type":"group","attributes":{"level_count":2,"base_mpp":0.5}})";
+    for (int level = 0; level < 2; ++level) {
+        std::filesystem::create_directories(image / std::to_string(level));
+        const int down = 1 << level;
+        std::ofstream(image / std::to_string(level) / "zarr.json")
+            << R"({"zarr_format":3,"node_type":"array","shape":[)" << (height + down - 1) / down << "," << (width + down - 1) / down
+            << R"(,3],"data_type":"uint8","fill_value":255,"chunk_grid":{"name":"regular","configuration":{"chunk_shape":[4096,4096,3]}},
+                "chunk_key_encoding":{"name":"default","configuration":{"separator":"/"}},
+                "codecs":[{"name":"sharding_indexed","configuration":{"chunk_shape":[512,512,3],"codecs":[{"name":"bytes"},{"name":"blosc"}],
+                "index_codecs":[{"name":"bytes"},{"name":"crc32c"}],"index_location":"end"}}]})";
+    }
+}
+
+/// All labels of a level.
+std::vector<uint8_t> labelsOf(const cs::ZarrPyramid& mask, int level) {
+    const int down = 1 << level, w = int((mask.width() + down - 1) / down), h = int((mask.height() + down - 1) / down), size = mask.tileSize();
+    std::vector<uint8_t> out(size_t(w) * h);
+    for (int row = 0; row * size < h; ++row)
+        for (int col = 0; col * size < w; ++col) {
+            const auto tile = mask.readTile({level, col, row});
+            if (tile.labels.empty()) continue;
+            for (int y = 0; y < std::min(tile.height, h - row * size); ++y)
+                for (int x = 0; x < std::min(tile.width, w - col * size); ++x)
+                    out[size_t(row * size + y) * w + col * size + x] = tile.labels[size_t(y) * tile.width + x];
+        }
+    return out;
+}
+
+/// Rectangles of labels, [x0, x1) x [y0, y1); later ones on top.
+struct Patch {
+    int x0, y0, x1, y1;
+    uint8_t label;
+};
+std::vector<uint8_t> paint(int w, int h, const std::vector<Patch>& patches) {
+    std::vector<uint8_t> out(size_t(w) * h);
+    for (const auto& p : patches)
+        for (int y = p.y0; y < p.y1; ++y) std::fill(&out[size_t(y) * w + p.x0], &out[size_t(y) * w + p.x0] + (p.x1 - p.x0), p.label);
+    return out;
+}
+
+void masksAreWrittenReadAndTraced() {
+    const auto folder = std::filesystem::temp_directory_path() / ("compass-studio-masks-" + std::to_string(getpid()));
+    constexpr int W = 5000, H = 1301;  // more than a shard wide
+    const auto slide = folder / "s.zarr";
+    makeSlide(slide, W, H);
+    // a ring over the edge of tiles and of shards with a region in its hole; two squares that share
+    // a corner; an edge of the slide; a single pixel
+    const auto want = paint(W, H, {{4000, 400, 4200, 700, 1}, {4050, 450, 4150, 650, 0}, {4090, 500, 4100, 510, 7},
+                                   {10, 10, 20, 20, 2}, {20, 20, 30, 30, 2}, {4990, 1290, W, H, 200}, {600, 600, 601, 601, 1}});
+    const auto draw = [&](int x, int y, int w, int h, uint8_t* out) {
+        for (int j = 0; j < h; ++j) std::memcpy(out + size_t(j) * w, &want[size_t(y + j) * W + x], size_t(w));
+    };
+    const auto path = folder / "s.regions.map.zarr";
+    const cs::LabelTable table{{1, {"tumour", 0xffd62728}}, {2, {"“stroma”", 0xff2ca02c}}, {7, {"empty", 0xff000001}}};
+    cs::writeLabelMap(path, slide, draw, table, {{"kind", "test"}});
+    CHECK(cs::LabelMap::of(slide, folder) == std::vector{path});
+    const auto map = cs::LabelMap::open(path);
+    CHECK(map->labels() == table && map->label(200).name == "label 200" && map->label(200).color == cs::LabelMap::defaultColor(200));
+    CHECK(labelsOf(*map->pyramid(), 0) == want);
+    std::vector<uint8_t> half;
+    for (int y = 0; y < H; y += 2)
+        for (int x = 0; x < W; x += 2) half.push_back(want[size_t(y) * W + x]);
+    CHECK(labelsOf(*map->pyramid(), 1) == half);
+    // background is not stored: only the shards with labels are there
+    CHECK(std::filesystem::exists(path / "0/c/0/0") && std::filesystem::exists(path / "0/c/0/1") && !std::filesystem::exists(folder / ".s.regions.map.zarr.partial"));
+
+    // neither replaced, nor half written
+    CHECK(!refusal([&] { cs::writeLabelMap(path, slide, draw, table, {}); }).empty());
+    const std::atomic<bool> cancel = true;
+    CHECK(!refusal([&] { cs::writeLabelMap(folder / "s.no.map.zarr", slide, draw, table, {}, {&cancel}); }).empty());
+    CHECK(std::distance(std::filesystem::directory_iterator(folder), {}) == 2);
+    // a mask is not a slide, nor a slide a mask
+    CHECK(refusal([&] { cs::ZarrPyramid::open(path); }).find("mask") != std::string::npos);
+    CHECK(!refusal([&] { cs::LabelMap::open(slide); }).empty());
+
+    for (const int block : {1, 2, 8}) {
+        const auto traced = cs::traceMask(*map->pyramid(), {}, block);
+        const auto count = traced.countByLabel();
+        CHECK(traced.size() == 6 && count[1] == 2 && count[2] == 2 && count[7] == 1 && count[200] == 1);
+        bool ring = false;
+        for (size_t i = 0; i < traced.size(); ++i) {
+            const auto g = traced.geometry(i);
+            CHECK(g.type == cs::Geometry::Type::Polygon && cs::problem(g).empty());
+            if (traced.label(i) == 1 && g.parts.size() == 2) ring = g.parts[0].size() == 5 && g.parts[1].size() == 5;  // corners only, closed
+        }
+        CHECK(ring);
+    }
+    std::filesystem::remove_all(folder);
+}
+
+void layersBecomeMasks() {
+    const auto folder = std::filesystem::temp_directory_path() / ("compass-studio-export-" + std::to_string(getpid()));
+    constexpr int W = 700, H = 600;
+    const auto slide = folder / "s.zarr", db = folder / "s.a.ann.sqlite";
+    makeSlide(slide, W, H);
+    cs::Sidecar::create(db, "a", {W, H, 0.5});
+    const auto holed = polygon({box(100, 100, 300, 300), box(150, 150, 200, 200)});
+    const cs::Geometry point{cs::Geometry::Type::Point, {{{5, 6}}}}, line{cs::Geometry::Type::Line, {{{0, 0}, {10, 0}}}};
+    {
+        cs::Sidecar s(db);
+        const QJsonObject labels{{"9", QJsonObject{{"name", "late"}, {"color", "#010203"}}}};
+        s.createLayer("l", {"early", "late"}, 6, [&](size_t i) {
+            const std::vector<cs::Geometry> all{holed, polygon({box(250, 250, 350, 350)}), polygon({box(500.5, 10.5, 502.5, 12.5)}), polygon({box(690, 590, 900, 900)}), point, line};
+            return cs::Sidecar::NewObject{i == 1 ? 1u : 0u, all[i], {}, {}};
+        }, labels, {});
+    }
+    const auto exported = [&](const char* name) {
+        const cs::AnnotationStore store(db);
+        cs::LayerToMask work;
+        work.store = db, work.layer = store.layers()[0].id, work.slide = slide;
+        for (const auto& g : store.layers()[0].groups) work.groups.push_back({g.id, g.name, g.color.value_or(0xff112233), g.label});
+        const auto result = work.write(folder / name);
+        CHECK(result.overlapping == 2500 && result.leftOut == 2);
+        return cs::LabelMap::open(folder / name);
+    };
+    const auto map = exported("s.one.map.zarr");
+    // the label and the colour that the layer had are kept; the other group takes the first free one
+    CHECK((map->labels() == cs::LabelTable{{1, {"early", 0xff112233}}, {9, {"late", 0xff010203}}}));
+    // pixel centres on the edge at 500.5 are inside at the left and top, outside at the right and bottom
+    const auto got = labelsOf(*map->pyramid(), 0);
+    CHECK(got == paint(W, H, {{100, 100, 300, 300, 1}, {150, 150, 200, 200, 0}, {250, 250, 350, 350, 9}, {500, 10, 502, 12, 1}, {690, 590, W, H, 1}}));
+
+    // the numbers survive a new name and leave with the group
+    {
+        cs::Sidecar s(db);
+        const auto layer = cs::AnnotationStore(db).layers()[0];
+        s.renameLayer(layer.id, "other"), s.renameGroup(layer.groups[1].id, "last");
+        const auto now = cs::AnnotationStore(db).layers()[0];
+        CHECK(now.groups[1].label == 9 && now.groups[1].name == "last" && now.groups[1].color == 0xff010203u && now.groups[0].label == 0);
+        s.removeLayer(layer.id);
+        const auto next = s.createLayer("other", {"last"}, {});
+        CHECK(next != layer.id && cs::AnnotationStore(db).layers()[0].groups[0].label == 0);
+    }
+    std::filesystem::remove_all(folder);
+}
+
+void masksAreDrawnOverTheImage() {
+    cs::Tile image, mask;
+    image.width = image.height = 1, image.pixels = {0xff204060};
+    mask.width = mask.height = 4, mask.labels = {0, 1, 2, 0, 1, 1, 2, 2, 0, 0, 0, 0, 3, 3, 3, 3};
+    cs::TilePlan plan;
+    cs::MaskPlan over;
+    plan.tileSize = over.tiles.tileSize = 512;
+    cs::TileQuad quad{};
+    quad.x1 = 32, quad.y1 = 32, quad.tile = std::make_shared<const cs::Tile>(image);
+    plan.quads.push_back(quad);
+    quad.tile = std::make_shared<const cs::Tile>(mask);
+    over.tiles.quads.push_back(quad);
+    cs::MaskColors colors{};
+    colors[1] = 0xffff0000, colors[3] = 0xff00ff00;  // 2 is not ticked
+    over.colors = std::make_shared<const cs::MaskColors>(colors);
+    cs::Scene scene;
+    scene.style.maskOpacity = 1;
+    const cs::View view{0, 0, 8, 32, 32};
+    std::vector<uint32_t> px(32 * 32);
+    const auto wanted = [&](uint32_t one, uint32_t three) {
+        int wrong = 0;
+        for (int y = 0; y < 32; ++y)
+            for (int x = 0; x < 32; ++x) {
+                const int label = mask.labels[size_t(y / 8 * 4 + x / 8)];
+                wrong += px[size_t(y * 32 + x)] != (label == 1 ? one : label == 3 ? three : 0xff204060);
+            }
+        return wrong;
+    };
+    cs::drawOnCpu(plan, scene, view, px.data(), {over});
+    CHECK(wanted(0xffff0000, 0xff00ff00) == 0);  // sharp edges, no colour between two labels
+    scene.style.maskOpacity = 0.5f;
+    cs::drawOnCpu(plan, scene, view, px.data(), {over});
+    CHECK(wanted(0xff8f2030, 0xff109f30) == 0);
+    scene.style.maskOpacity = 0;
+    cs::drawOnCpu(plan, scene, view, px.data(), {over});
+    CHECK(wanted(0xff204060, 0xff204060) == 0);
+}
+
 }  // namespace
 
 int main() {
+    masksAreWrittenReadAndTraced();
+    layersBecomeMasks();
+    masksAreDrawnOverTheImage();
     objectsAreScanned();
     geoJsonGoesOutAndIn();
     linesAndPointsAreDrawn();

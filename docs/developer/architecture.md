@@ -10,11 +10,12 @@ How the application is put together now. Why it is so is in the
 | `src/core` | thread pools, the `View` (what part of the slide is shown) | |
 | `src/image` | reader of sharded Zarr v3 images, cache of decoded tiles | core |
 | `src/annot` | databases, editing, geometry rules, GeoJSON, shapes in memory | core |
+| `src/convert` | mask to outlines, layer to mask | core, image, annot |
 | `src/render` | what to draw, and the CPU and GPU renderers | core, image, annot |
 | `src/ui` | the window, panels, tools, help | all above |
 | `src/app` | `main`, the command line, the benchmark | all above |
 
-The first four make the library `compass_studio_core`. It uses Qt's Core, Gui and OpenGL, but no
+The first five make the library `compass_studio_core`. It uses Qt's Core, Gui and OpenGL, but no
 widgets. `src/ui` is the library `compass_studio_ui`. The tests link to these libraries.
 
 ## From file to screen
@@ -31,6 +32,10 @@ widgets. `src/ui` is the library `compass_studio_ui`. The tests link to these li
 
 While the slide moves, no database is queried and no file is read on the main thread. Keep
 it so: this is what makes panning fluid.
+
+Masks go the same way: `LabelMap` opens one, `MaskPanel` says which labels have which colour, and `Canvas`
+has a `TileCache` for each mask that is shown. Labels are not blended or smoothed: a mask pixel is a
+square of one colour. Tiles of background only are neither kept nor drawn.
 
 ## Two renderers, one picture
 
@@ -63,7 +68,8 @@ else runs elsewhere:
 - reading tiles: threads of `TileCache`
 - reading and counting groups: `AnnotationPanel`
 - the objects list: `ObjectList`
-- long edits, import and export: `Editor::inBackground`, with a progress window that can cancel
+- long edits, import, export and conversion of masks: `Editor::inBackground`, with a progress window that can cancel;
+  `parallelTasks` spreads the work
 
 Results come back to the main thread through queued signals or `QMetaObject::invokeMethod`.
 `PolygonSet` is passed as `shared_ptr<const …>` and needs no lock. `Sidecar` is not

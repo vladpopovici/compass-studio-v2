@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
     window.show();
     const auto files = args.positionalArguments();
     if (!files.isEmpty() && window.openImage(files[0].toStdString())) {
-        for (const auto& f : files.mid(1)) window.openAnnotation(f.toStdString());
+        for (const auto& f : files.mid(1)) cs::LabelMap::isName(f.toStdString()) ? window.openMask(f.toStdString()) : window.openAnnotation(f.toStdString());
         if (args.isSet("all-annotations")) std::fprintf(stderr, "%d annotation stores added\n", window.openAllAnnotations(window.annotationFolder()));
     }
     if (args.isSet("bench")) return cs::runBench(window, args.value("shots"));

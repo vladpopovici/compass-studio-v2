@@ -2,6 +2,8 @@
 
 ## 2.0.0, in development
 
+- [Masks](masks.md), the object maps of COMPASS: show them over the slide, export a layer as a mask, and
+  convert a mask to annotations.
 - Help in the application: this guide, with a search, and **F1** for the panel, tool or
   dialog in use.
 - Links in the application are easier to read.

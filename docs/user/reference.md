@@ -9,6 +9,7 @@ Keys with a single letter work while you are not typing in a field.
 | Open… | `Ctrl+O` | open a slide |
 | Open annotation… | `Ctrl+Shift+O` | add one database |
 | Load all annotations… | `Ctrl+L` | add all databases of the slide in a folder |
+| Open mask… | | add one [mask](masks.md) of the slide |
 | Settings… | `Ctrl+,` | see [Settings](#settings) |
 | Quit | `Ctrl+Q` | |
 
@@ -43,6 +44,7 @@ Keys with a single letter work while you are not typing in a field.
 | Overview map | `N` | |
 | Scale bar | | |
 | Annotations panel | `[` | |
+| Masks panel | | |
 | Display panel | | |
 | Properties panel | `]` | |
 | Objects list | `B` | |
@@ -62,6 +64,8 @@ Keys with a single letter work while you are not typing in a field.
 | Copy or move selected to… | `Ctrl+M` | |
 | Import GeoJSON… | | |
 | Export as GeoJSON… | | |
+| Export layer as mask… | | see [Masks](masks.md#export-a-layer-as-a-mask) |
+| Convert mask to annotations… | | |
 | Next object of the list | `F3` | |
 | Previous object of the list | `Shift+F3` | |
 | Show all | | |
@@ -91,7 +95,8 @@ Keys with a single letter work while you are not typing in a field.
 | Alt+drag an object | move the selected objects, with Edit shapes |
 | double-click, or Enter | finish a polygon or line |
 
-In the Annotations panel, right-click a database, layer or group for its commands.
+In the Annotations panel, right-click a database, layer or group for its commands; in the
+Masks panel, a mask.
 
 ## Settings
 
@@ -104,7 +109,7 @@ Both draw the same picture. The change needs no restart.
 
 ## Command line
 
-    compass-studio-v2 [SLIDE.zarr [DATABASE.ann.sqlite ...]]
+    compass-studio-v2 [SLIDE.zarr [DATABASE.ann.sqlite ...] [MASK.map.zarr ...]]
 
 | Option | |
 |---|---|

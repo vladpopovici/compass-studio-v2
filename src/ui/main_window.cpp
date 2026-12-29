@@ -31,9 +31,9 @@ Canvas::Renderer rendererFor(const Settings& settings, const std::string& device
 }  // namespace
 
 MainWindow::MainWindow(const Settings& settings, const std::string& device)
-    : device_(device), settings_(settings), canvas_(new Canvas(rendererFor(settings, device), this)), panel_(new AnnotationPanel(this)),
+    : device_(device), settings_(settings), canvas_(new Canvas(rendererFor(settings, device), this)), panel_(new AnnotationPanel(this)), masks_(new MaskPanel(this)),
       display_(new DisplayPanel), editor_(new Editor(panel_, this)), tools_(new Tools(canvas_, panel_, editor_, this)),
-      editBar_(new EditBar(panel_, editor_, tools_, this)), inspector_(new Inspector(panel_, editor_)), map_(new OverviewMap(canvas_)), list_(new ObjectList(panel_, editor_, canvas_)), scaleBar_(new ScaleBar(canvas_)), dock_(new QDockWidget(tr("Annotations"), this)), displayDock_(new QDockWidget(tr("Display"), this)),
+      editBar_(new EditBar(panel_, editor_, tools_, this)), inspector_(new Inspector(panel_, editor_)), map_(new OverviewMap(canvas_)), list_(new ObjectList(panel_, editor_, canvas_)), scaleBar_(new ScaleBar(canvas_)), dock_(new QDockWidget(tr("Annotations"), this)), masksDock_(new QDockWidget(tr("Masks"), this)), displayDock_(new QDockWidget(tr("Display"), this)),
       inspectorDock_(new QDockWidget(tr("Properties"), this)), listDock_(new QDockWidget(tr("Objects"), this)), said_(new QLabel(canvas_)),
       cursorLabel_(new QLabel), zoomLabel_(new QLabel), rendererLabel_(new QLabel),
       busyLabel_(new QLabel), busyBar_(new QProgressBar) {
@@ -41,14 +41,18 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     resize(1500, 950);
     setCentralWidget(canvas_);
 
-    actions_ = new AnnotationActions(panel_, editor_, [this]() -> AnnotationActions::Slide {
+    actions_ = new AnnotationActions(panel_, masks_, editor_, [this]() -> AnnotationActions::Slide {
         const auto* image = canvas_->image();
         if (!image) return {};
-        return {toText(imagePath_.stem()), [this] { return databaseFolder(); }, {image->width(), image->height(), image->micronsPerPixel()}};
-    }, [this](const std::filesystem::path& path) { return openAnnotation(path); }, this);
+        return {toText(imagePath_.stem()), [this] { return databaseFolder(); }, {image->width(), image->height(), image->micronsPerPixel()}, imagePath_};
+    }, [this](const std::filesystem::path& path) { return openAnnotation(path); }, [this](const std::filesystem::path& path) { return openMask(path); }, this);
     dock_->setObjectName("annotations");
     dock_->setWidget(panel_);
     addDockWidget(Qt::LeftDockWidgetArea, dock_);
+    masksDock_->setObjectName("masks");
+    masksDock_->setWidget(masks_);
+    addDockWidget(Qt::LeftDockWidgetArea, masksDock_);
+    masksDock_->hide();  // until there are some
     displayDock_->setObjectName("display");
     displayDock_->setWidget(display_);
     addDockWidget(Qt::LeftDockWidgetArea, displayDock_);
@@ -62,7 +66,7 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
     connect(list_, &ObjectList::message, this, &MainWindow::say);
     resizeDocks({dock_, inspectorDock_}, {320, 290}, Qt::Horizontal);
     addToolBar(editBar_);
-    HelpWindow::setTopic(dock_, "annotations.md"), HelpWindow::setTopic(displayDock_, "viewing.md#display");
+    HelpWindow::setTopic(dock_, "annotations.md"), HelpWindow::setTopic(masksDock_, "masks.md"), HelpWindow::setTopic(displayDock_, "viewing.md#display");
     HelpWindow::setTopic(inspectorDock_, "editing.md#properties"), HelpWindow::setTopic(listDock_, "objects.md");
     HelpWindow::setTopic(editBar_, "editing.md");
     qApp->installEventFilter(this);
@@ -111,6 +115,7 @@ MainWindow::MainWindow(const Settings& settings, const std::string& device)
         switching_ = false;
         showBusy();
     });
+    connect(masks_, &MaskPanel::shownChanged, canvas_, &Canvas::setMasks);
     connect(panel_, &AnnotationPanel::groupsChanged, canvas_, &Canvas::setGroups);
     connect(panel_, &AnnotationPanel::message, this, [this](const QString& text) { statusBar()->showMessage(text, 8000); });
     connect(canvas_, &Canvas::cursorMoved, this, [this](double x, double y) {
@@ -127,6 +132,7 @@ void MainWindow::buildMenus() {
     file->addAction(tr("&Open…"), QKeySequence("Ctrl+O"), this, &MainWindow::chooseImage);
     file->addAction(tr("Open &annotation…"), QKeySequence("Ctrl+Shift+O"), this, &MainWindow::chooseAnnotation);
     file->addAction(tr("&Load all annotations…"), QKeySequence("Ctrl+L"), this, &MainWindow::chooseAllAnnotations);
+    file->addAction(tr("Open &mask…"), this, &MainWindow::chooseMask);
     file->addSeparator();
     file->addAction(tr("&Settings…"), QKeySequence("Ctrl+,"), this, &MainWindow::chooseSettings);
     file->addSeparator();
@@ -161,6 +167,8 @@ void MainWindow::buildMenus() {
     toggle(tr("&Scale bar"), "", "scaleBar", scaleBar_);
     viewMenu->addSeparator();
     viewMenu->addAction(panel);
+    masksDock_->toggleViewAction()->setText(tr("&Masks panel"));
+    viewMenu->addAction(masksDock_->toggleViewAction());
     displayDock_->toggleViewAction()->setText(tr("&Display panel"));
     viewMenu->addAction(displayDock_->toggleViewAction());
     inspectorDock_->toggleViewAction()->setText(tr("P&roperties panel"));
@@ -252,6 +260,7 @@ bool MainWindow::openImage(const std::filesystem::path& path) {
         tools_->clear();
         editor_->clear();
         panel_->clearStores();
+        masks_->clearMasks();
         inspector_->setMicronsPerPixel(image->micronsPerPixel());
         canvas_->setImage(image);
         map_->setImage(std::move(image));
@@ -262,6 +271,16 @@ bool MainWindow::openImage(const std::filesystem::path& path) {
     }
     imagePath_ = std::filesystem::absolute(path).lexically_normal();
     if (!imagePath_.has_filename()) imagePath_ = imagePath_.parent_path();
+    QStringList refused;
+    for (const auto& mask : LabelMap::of(imagePath_, imagePath_.parent_path())) {
+        try {
+            addMask(mask);
+        } catch (const std::exception& e) {
+            refused << QString::fromUtf8(e.what());
+        }
+    }
+    masksDock_->setVisible(!masks_->masks().empty());
+    if (!refused.isEmpty()) say(refused.join("\n"), true);
     actions_->refresh();
     setWindowTitle(tr("%1 – Compass Studio").arg(toText(imagePath_.stem())));
     return true;
@@ -286,6 +305,30 @@ bool MainWindow::openAnnotation(const std::filesystem::path& path) {
         warn(QString::fromUtf8(e.what()));
         return false;
     }
+}
+
+void MainWindow::addMask(const std::filesystem::path& path) {
+    const auto map = LabelMap::open(std::filesystem::absolute(path).lexically_normal());
+    const auto *image = canvas_->image(), *mask = map->pyramid().get();
+    if (mask->width() != image->width() || mask->height() != image->height())
+        throw std::runtime_error(tr("%1 is a mask of an image of %2 × %3 px; this one has %4 × %5 px")
+                                     .arg(toText(path.filename())).arg(mask->width()).arg(mask->height()).arg(image->width()).arg(image->height()).toStdString());
+    // "slide.regions.map.zarr" is listed as "regions" with "slide.zarr"
+    QString name = toText(path.filename());
+    if (name.endsWith(LabelMap::kSuffix)) name.chop(int(qstrlen(LabelMap::kSuffix)));
+    if (const QString slide = toText(imagePath_.stem()) + "."; name.startsWith(slide)) name.remove(0, slide.size());
+    masks_->add(map, name);
+}
+
+bool MainWindow::openMask(const std::filesystem::path& path) {
+    try {
+        addMask(path);
+    } catch (const std::exception& e) {
+        warn(QString::fromUtf8(e.what()));
+        return false;
+    }
+    masksDock_->show();
+    return true;
 }
 
 int MainWindow::openAllAnnotations(const std::filesystem::path& folder) {
@@ -361,6 +404,12 @@ void MainWindow::chooseImage() {
     ImageDialog dialog(this, settings.value("imageFolder").toString());
     if (dialog.exec() == QDialog::Accepted && openImage(toPath(dialog.chosen())))
         settings.setValue("imageFolder", QFileInfo(dialog.chosen()).absolutePath());
+}
+
+void MainWindow::chooseMask() {
+    if (!canvas_->image()) return warn(tr("Open an image first."));
+    ImageDialog dialog(this, toText(imagePath_.parent_path()), tr("Open mask"), tr("Mask:"));
+    if (dialog.exec() == QDialog::Accepted) openMask(toPath(dialog.chosen()));
 }
 
 void MainWindow::chooseAnnotation() {

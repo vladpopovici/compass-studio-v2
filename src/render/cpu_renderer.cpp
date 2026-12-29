@@ -63,6 +63,23 @@ void drawQuad(const TileQuad& q, const View& view, int tileSize, int y0, int y1,
     }
 }
 
+/// Labels are not blended with their neighbours: each screen pixel has the label of the mask pixel it lies in.
+void drawMaskQuad(const TileQuad& q, const MaskColors& colors, const View& view, int tileSize, int y0, int y1, uint32_t alpha, uint32_t* pixels) {
+    y0 = std::max(y0, q.y0), y1 = std::min(y1, q.y1);
+    if (y0 >= y1 || !q.tile || q.tile->labels.empty()) return;
+    const Tile& t = *q.tile;
+    const double down = double(1 << q.source.level);
+    const int64_t du = std::llround(65536 / (view.scale * down));
+    const int64_t u0 = std::llround(((view.x + (q.x0 + 0.5) / view.scale) / down - double(q.source.col) * tileSize) * 65536);
+    for (int y = y0; y < y1; ++y) {
+        const double v = (view.y + (y + 0.5) / view.scale) / down - double(q.source.row) * tileSize;
+        const uint8_t* from = &t.labels[size_t(std::clamp(int(std::floor(v)), 0, t.height - 1)) * t.width];
+        uint32_t* to = pixels + size_t(y) * view.width + q.x0;
+        for (int i = 0; i < q.x1 - q.x0; ++i)
+            if (const uint32_t color = colors[from[std::clamp(int((u0 + du * i) >> 16), 0, t.width - 1)]]) to[i] = mix(to[i], color, alpha);
+    }
+}
+
 /// A polygon to draw as a shape, simplified if it has many vertices.
 struct Shape {
     const PolygonSet* set;
@@ -199,16 +216,20 @@ private:
 
 }  // namespace
 
-DrawStats drawOnCpu(const TilePlan& plan, const Scene& scene, const View& view, uint32_t* pixels) {
+DrawStats drawOnCpu(const TilePlan& plan, const Scene& scene, const View& view, uint32_t* pixels, const std::vector<MaskPlan>& masks) {
     DrawStats stats;
     auto start = std::chrono::steady_clock::now();
     const int bands = (view.height + kBand - 1) / kBand;
     const auto of256 = [](float opacity) { return uint32_t(std::lround(std::clamp(opacity, 0.f, 1.f) * 256)); };
     const uint32_t fade = 256 - of256(scene.style.imageOpacity), alpha = of256(scene.style.annotationOpacity);
+    const uint32_t maskAlpha = of256(scene.style.maskOpacity);
     parallelFor(bands, [&](int b) {
         const int y0 = b * kBand, y1 = std::min(view.height, y0 + kBand);
         std::fill(pixels + size_t(y0) * view.width, pixels + size_t(y1) * view.width, scene.style.background);
         for (const auto& q : plan.quads) drawQuad(q, view, plan.tileSize, y0, y1, fade, pixels);
+        if (maskAlpha)
+            for (const auto& m : masks)
+                for (const auto& q : m.tiles.quads) drawMaskQuad(q, *m.colors, view, m.tiles.tileSize, y0, y1, maskAlpha, pixels);
     });
     stats.imageMs = msSince(start);
 

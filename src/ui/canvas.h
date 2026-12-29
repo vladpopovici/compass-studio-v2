@@ -47,6 +47,12 @@ public:
     const ZarrPyramid* image() const { return tiles_ ? &tiles_->image() : nullptr; }
     void setGroups(std::vector<GroupLayer> groups);
     void setSceneStyle(const SceneStyle& style);
+    struct Mask {
+        std::shared_ptr<const ZarrPyramid> labels;
+        std::shared_ptr<const MaskColors> colors;
+    };
+    /// The masks to show, the last on top. Tiles of those shown before stay in memory.
+    void setMasks(const std::vector<Mask>& masks);
 
     /// Centre of the view in level-0 px and zoom (log2 of screen px per level-0 px).
     void setView(double centreX, double centreY, double zoom);
@@ -95,12 +101,18 @@ private:
     class GpuSurface;
     class Overlay;
     enum class Press { None, Pan, Tool, Swallowed };
+    std::vector<MaskPlan> planMasks(const View& view) const;
     void refresh();
     Point toImage(QPointF position) const;
 
     Renderer renderer_;
     QWidget* surface_ = nullptr;
     std::unique_ptr<TileCache> tiles_;
+    struct MaskTiles {
+        Mask mask;
+        std::unique_ptr<TileCache> tiles;
+    };
+    std::vector<MaskTiles> masks_;
     Scene scene_;
     double cx_ = 0, cy_ = 0, scale_ = 1;
     bool fitted_ = true;
