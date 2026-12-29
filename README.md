@@ -1,7 +1,7 @@
 # compass-studio v2
 
-A native viewer for COMPASS whole-slide images and their annotations, in C++ and
-Qt 6. It needs no GPU, and uses one when there is one.
+A native viewer for [COMPASS](https://github.com/vladpopovici/COMPASS) whole-slide images 
+and their annotations, in C++ and Qt 6. It needs no GPU, and uses one when there is one.
 
 ![The main window: a slide with nuclei, glands and an immune infiltrate outlined and coloured by group, the annotation tree on the left, the properties of the selected nucleus and the list of objects on the right](docs/screenshot.png)
 
